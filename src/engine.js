@@ -25,13 +25,14 @@ export const TYPES = {
   buzzer: { label: 'Buzzer', pre: 'BZ', min: 2, def: () => ({}) },
   photo: { label: 'Photoresistor (LDR)', pre: 'LDR', min: 2, def: () => ({ light: 70 }) },
   ntc: { label: 'Thermistor (NTC)', pre: 'TH', min: 2, def: () => ({ temp: 25 }) },
+  meter: { label: 'Multimeter', pre: 'M', min: 2, def: () => ({ mode: 'V' }) },
 };
 // Multi-pin parts (potentiometer, RGB LED, sensor modules) live in blocks.js.
 for (const [k, b] of Object.entries(BLOCKS)) TYPES[k] = { label: b.label, pre: b.pre, def: b.def, block: true };
 /** Parts placed on one grid point with fixed pins (transistor and blocks), rather than stretched between two. */
 export const isPoint = (type) => type === 'bjt' || !!BLOCKS[type];
 export { BLOCKS, INPUT_WORDS };
-export const TWO = ['wire', 'resistor', 'capacitor', 'diode', 'led', 'dc', 'ac', 'switch', 'button', 'buzzer', 'photo', 'ntc'];
+export const TWO = ['wire', 'resistor', 'capacitor', 'diode', 'led', 'dc', 'ac', 'switch', 'button', 'buzzer', 'photo', 'ntc', 'meter'];
 export const FIELDS = {
   resistor: [['R', 'Resistance (Ω)', 'num'], ['P', 'Power rating', 'sel', [[0.125, '0.125 W'], [0.25, '0.25 W'], [0.5, '0.5 W'], [1, '1 W'], [2, '2 W'], [5, '5 W']]]],
   capacitor: [['C', 'Capacitance (µF)', 'num'], ['Vmax', 'Voltage rating', 'sel', [[6.3, '6.3 V'], [10, '10 V'], [16, '16 V'], [25, '25 V'], [50, '50 V'], [100, '100 V']]], ['polar', 'Polarized', 'chk']],
@@ -43,6 +44,7 @@ export const FIELDS = {
   switch: [['closed', 'Closed', 'chk']],
   photo: [['light', 'Light falling on it', 'range', 0, 100, '%']],
   ntc: [['temp', 'Temperature', 'range', -10, 80, ' °C']],
+  meter: [['mode', 'Measure', 'sel', [['V', 'Volts (V): probes across a part'], ['A', 'Amps (A): meter in series'], ['Ω', 'Ohms (Ω): circuit unpowered']]]],
 };
 for (const [k, b] of Object.entries(BLOCKS)) FIELDS[k] = b.fields || [];
 /** Parts that turn with the scroll wheel once selected: [prop, step, min, max]. */
@@ -51,11 +53,12 @@ for (const [k, b] of Object.entries(BLOCKS)) if (b.dial) DIALS[k] = [b.dial.key,
 /** Extra parts offered from the "More parts" menu rather than the toolbar. */
 export const MORE_PARTS = [['buzzer', 'Buzzer'], ['photo', 'Photoresistor (LDR)'], ['ntc', 'Thermistor (NTC)'], ['pot', 'Potentiometer'], ['rgb', 'RGB LED (4-leg)'],
   null, ['pir', 'PIR motion sensor'], ['sonar', 'Ultrasonic sensor'], ['ir', 'IR obstacle sensor'], ['touch', 'Touch sensor'], ['gas', 'Gas sensor (MQ-2)'],
-  ['ldr', 'Light sensor module'], ['soil', 'Soil moisture sensor'], ['dht', 'DHT11 temp + humidity']];
+  ['ldr', 'Light sensor module'], ['soil', 'Soil moisture sensor'], ['dht', 'DHT11 temp + humidity'],
+  null, ['ic555', '555 timer'], ['ic7400', '74HC00 quad NAND'], ['ic7402', '74HC02 quad NOR'], ['ic7404', '74HC04 hex NOT'], ['ic7408', '74HC08 quad AND'], ['ic7432', '74HC32 quad OR'], ['ic7486', '74HC86 quad XOR']];
 export const TOOLS = [
   ['select', 'Select', 'Q'], ...(touchUI ? [['pan', 'Pan', 'H']] : []), ['delete', 'Delete', 'X'], null,
   ['wire', 'Wire', '1'], ['resistor', 'Resistor', '2'], ['capacitor', 'Capacitor', '3'], ['diode', 'Diode', '4'],
-  ['led', 'LED', '5'], ['bjt', 'Transistor', '6'], ['switch', 'Switch', '7'], ['button', 'Push button', 'B'], null,
+  ['led', 'LED', '5'], ['bjt', 'Transistor', '6'], ['switch', 'Switch', '7'], ['button', 'Push button', 'B'], ['meter', 'Multimeter', 'M'], null,
   ['dc', 'DC source', '8'], ['ac', 'AC source', '9'],
 ];
 
@@ -79,6 +82,7 @@ export function valueText(e) {
     case 'buzzer': return e.I > 0.005 ? 'BEEP' : '';
     case 'photo': return `${Math.round(p.light)}% light`;
     case 'ntc': return `${Math.round(p.temp)}°C`;
+    case 'meter': return e.reading || p.mode;
   }
   if (BLOCKS[e.type]) return BLOCKS[e.type].value(e);
   return '';
@@ -147,7 +151,7 @@ export function createBench(cv, scope, hooks) {
   let els = [], uid = 0, selected = null, multi = new Set(), marquee = null, clip = null, pasteN = 0, selT = 0, tool = 'select', running = true, speed = 1, t = 0;
   let nodeIdx = new Map(), n = 0, V = new Float64Array(0), A = null, z = null, junctions = [];
   let particles = [], shakeT = 0, dirty = true, persist = true, allowed = null, clock = 0;
-  let drawing = null, hover = null, drag = null, pan = null, raf = 0;
+  let drawing = null, hover = null, drag = null, pan = null, raf = 0, hops = [];
   // Camera over an unbounded grid: screen = (world - cam) * zoom, in CSS pixels.
   const cam = { x: 0, y: 0, z: 1 };
   let viewW = 900, viewH = 540;
@@ -206,6 +210,14 @@ export function createBench(cv, scope, hooks) {
     for (const k of keys) nodeIdx.set(k, k === gk ? -1 : n++);
     for (const e of els) e.n = terms(e).map((p) => nodeIdx.get(key(p)));
     junctions = keys.filter((k) => count.get(k) >= 3).map((k) => k.split(',').map(Number));
+    hops = [];
+    const ws = els.filter((e) => e.type === 'wire');
+    for (let j = 0; j < ws.length; j++) for (let i = 0; i < j; i++) {
+      const p = ws[i], q = ws[j], d1x = p.b.x - p.a.x, d1y = p.b.y - p.a.y, d2x = q.b.x - q.a.x, d2y = q.b.y - q.a.y, den = d1x * d2y - d1y * d2x;
+      if (!den) continue;
+      const u = ((q.a.x - p.a.x) * d2y - (q.a.y - p.a.y) * d2x) / den, v = ((q.a.x - p.a.x) * d1y - (q.a.y - p.a.y) * d1x) / den;
+      if (u > 1e-6 && u < 1 - 1e-6 && v > 1e-6 && v < 1 - 1e-6) hops.push({ x: p.a.x + u * d1x, y: p.a.y + u * d1y, ang: Math.atan2(d2y, d2x), under: Math.atan2(d1y, d1x), w: q });
+    }
     V = new Float64Array(n); A = new Float64Array(n * n); z = new Float64Array(n);
     for (const e of els) { e.vj = 0; e.vbe = 0; e.vbc = 0; }
     dirty = false; save(); changed();
@@ -234,6 +246,7 @@ export function createBench(cv, scope, hooks) {
       case 'switch': if (p.closed) sg(a, b, 1e3); return true;
       case 'button': if (p.pressed) sg(a, b, 1e3); return true;
       case 'resistor': sg(a, b, 1 / Math.max(p.R, 1e-3)); return true;
+      case 'meter': if (p.mode === 'A') sg(a, b, 20); else if (p.mode === 'Ω') { sg(a, b, 1e-3); si(b, a, 1e-3); } else sg(a, b, 1e-7); return true;
       case 'photo': sg(a, b, 1 / photoR(p.light)); return true;
       case 'ntc': sg(a, b, 1 / ntcR(p.temp)); return true;
       // Active buzzer: about 250 Ω one way, blocks the other way (it has a + leg).
@@ -249,8 +262,9 @@ export function createBench(cv, scope, hooks) {
         const [nb, nc, ne] = e.n, s = p.pnp ? -1 : 1, Vb = vn(nb), Vc = vn(nc), Ve = vn(ne);
         const rbe = s * (Vb - Ve), rbc = s * (Vb - Vc);
         const vbe = pnj(rbe, e.vbe, VT, QVC), vbc = pnj(rbc, e.vbc, VT, QVC); e.vbe = vbe; e.vbc = vbc;
-        const q = qcalc(vbe, vbc, Math.max(p.beta, 1));
-        const aB = q.gF / p.beta, bB = q.gR / q.bR, aC = q.gF, bC = -q.gR * (1 + 1 / q.bR), aE = -(aB + aC), bE = -(bB + bC);
+        const beta = Math.max(p.beta, 1) * (1 + ((e.id * 37) % 11) * 1e-3);
+        const q = qcalc(vbe, vbc, beta);
+        const aB = q.gF / beta, bB = q.gR / q.bR, aC = q.gF, bC = -q.gR * (1 + 1 / q.bR), aE = -(aB + aC), bE = -(bB + bC);
         const Ib0 = q.Ib, Ic0 = q.Ic, Ie0 = -(Ib0 + Ic0);
         for (const [nk, ak, bk, I0] of [[nb, aB, bB, Ib0], [nc, aC, bC, Ic0], [ne, aE, bE, Ie0]]) {
           const c = I0 - ak * vbe - bk * vbc;
@@ -274,19 +288,26 @@ export function createBench(cv, scope, hooks) {
     for (let i = n - 1; i >= 0; i--) { let s = z[i]; for (let j = i + 1; j < n; j++) s -= A[i * n + j] * x[j]; x[i] = s / A[i * n + i]; }
     return x;
   }
-  function simStep(dt) {
-    if (n > 0) {
-      for (let it = 0; it < 60; it++) {
-        A.fill(0); z.fill(0); let conv = true;
-        for (let i = 0; i < n; i++) A[i * n + i] = 1e-9;
-        for (const e of els) if (!e.failed && !stamp(e, dt)) conv = false;
-        const x = solve(); let md = 0, bad = false;
-        for (let i = 0; i < n; i++) { if (!isFinite(x[i])) { bad = true; break; } md = Math.max(md, Math.abs(x[i] - V[i])); }
-        if (bad) { V.fill(0); for (const e of els) { e.vj = 0; e.vbe = 0; e.vbc = 0; } break; }
-        V = x; if (conv && md < 1e-6) break;
-      }
+  // Newton-Raphson for one time step. Returns false if it did not settle.
+  function newton(dt) {
+    if (!n) return true;
+    for (let it = 0; it < 60; it++) {
+      A.fill(0); z.fill(0); let conv = true;
+      for (let i = 0; i < n; i++) A[i * n + i] = 1e-9;
+      for (const e of els) if (!e.failed && !stamp(e, dt)) conv = false;
+      const x = solve(); let md = 0, bad = false;
+      for (let i = 0; i < n; i++) { if (!isFinite(x[i])) { bad = true; break; } md = Math.max(md, Math.abs(x[i] - V[i])); }
+      if (bad) { V.fill(0); for (const e of els) { e.vj = 0; e.vbe = 0; e.vbc = 0; } return false; }
+      V = x; if (conv && md < 1e-6) return true;
     }
-    post(dt); t += dt;
+    return false;
+  }
+  // A step that does not settle (a transistor snapping off, say) is retried as four shorter steps, like SPICE
+  // cutting its time step, so one bad solve cannot produce wild values that "burn" a part.
+  function simStep(dt, depth = 0) {
+    const V0 = V.slice();
+    if (!newton(dt) && depth < 3) { V = V0; for (let k = 0; k < 4; k++) simStep(dt / 4, depth + 1); return; }
+    post(dt); t += dt; trackEdges();
   }
 
   /* ---------- currents, stress and failures ---------- */
@@ -297,7 +318,7 @@ export function createBench(cv, scope, hooks) {
       if (BLOCKS[e.type]) { BLOCKS[e.type].post(blockHelp(e, dt)); continue; }
       if (e.type === 'bjt') {
         const [nb, nc, ne] = e.n, s = p.pnp ? -1 : 1, Vb = vn(nb), Vc = vn(nc), Ve = vn(ne);
-        const q = qcalc(s * (Vb - Ve), s * (Vb - Vc), Math.max(p.beta, 1));
+        const q = qcalc(s * (Vb - Ve), s * (Vb - Vc), Math.max(p.beta, 1) * (1 + ((e.id * 37) % 11) * 1e-3));
         e.Ib = s * q.Ib; e.Ic = s * q.Ic; e.Ie = -(e.Ib + e.Ic);
         e.P = e.Ib * Vb + e.Ic * Vc + e.Ie * Ve; e.Vce = Vc - Ve;
         const r = Math.max(e.P / p.Pmax, Math.abs(e.Ic) / 0.8, Math.abs(e.Ib) / 0.1);
@@ -310,6 +331,13 @@ export function createBench(cv, scope, hooks) {
         case 'wire': e.I = 1e3 * vab; e.P = 0; break;
         case 'switch': e.I = p.closed ? 1e3 * vab : 0; e.P = 0; break;
         case 'button': e.I = p.pressed ? 1e3 * vab : 0; e.P = 0; break;
+        case 'meter': {
+          // The red probe (+) is the first end. The reading is what a real meter would show.
+          if (p.mode === 'A') { e.I = vab * 20; e.reading = fA(e.I); e.P = e.I * vab; if (Math.abs(e.I) > 10) fail(e, `${e.name} blew its fuse: ${fA(Math.abs(e.I))}. On amps the meter is a short circuit: put it in series, never across a supply.`); }
+          else if (p.mode === 'Ω') { e.I = 0; e.reading = vab > 1.05 || vab < -0.05 ? 'POWER ON?' : vab > 0.9999 ? 'OL' : fR(1000 * vab / (1 - vab)); }
+          else { e.I = vab * 1e-7; e.reading = fV(vab); }
+          e.stress = 0; break;
+        }
         case 'photo': case 'ntc': { const R = e.type === 'photo' ? photoR(p.light) : ntcR(p.temp); e.I = vab / R; e.P = e.I * e.I * R; e.stress = e.P / 0.1; heat(e, e.stress, 0.8, dt);
           if (e.heat >= 1) fail(e, `${e.name} burned out: ${fW(e.P)} through a small sensor. Put a resistor in series.`); break; }
         case 'buzzer': {
@@ -350,7 +378,30 @@ export function createBench(cv, scope, hooks) {
       }
     }
   }
-  function heat(e, ratio, rate, dt) { if (ratio > 1) e.heat += (ratio - 1) * dt * rate; else e.heat = Math.max(0, e.heat - dt * 0.2); }
+  // Edges for timing goals: each output part keeps the times it switched on and off over the last 12 s.
+  function trackEdges() {
+    for (const e of els) {
+      let on;
+      // Hysteresis, like a Schmitt trigger: an LED counts as on above 2 mA and only as off again below 0.5 mA,
+      // so a slowly fading LED is one blink, not a flurry of them.
+      const hi = (i, on, off) => (e.wasOn ? i > off : i > on);
+      if (e.type === 'led') on = hi(e.I, 0.002, 0.0005); else if (e.type === 'buzzer') on = hi(e.I, 0.005, 0.001); else if (e.type === 'ic555') on = !!(e.powered && e.q);
+      else if (e.type === 'rgb') on = hi(Math.max(...(e.Ich || [0])), 0.002, 0.0005); else continue;
+      if (e.failed) on = false;
+      if (on !== !!e.wasOn) { (e.edges ||= []).push([t, on]); e.wasOn = on; while (e.edges.length && e.edges[0][0] < t - 12) e.edges.shift(); }
+    }
+  }
+  /** Blink rate (Hz) and duty (share of time on) of a named output over the last `win` seconds. */
+  function blinkStats(name, win = 6) {
+    const e = els.find((q) => q.name === name); if (!e) return { freq: 0, duty: 0, count: 0 };
+    const ed = (e.edges || []).filter(([tt]) => tt >= t - win), rises = ed.filter(([, on]) => on).map(([tt]) => tt);
+    let freq = 0; if (rises.length >= 2) freq = (rises.length - 1) / (rises[rises.length - 1] - rises[0]);
+    let onT = 0, prev = t - win, state = (e.edges || []).filter(([tt]) => tt < t - win).slice(-1)[0]?.[1] ?? false;
+    for (const [tt, on] of ed) { if (state) onT += tt - prev; prev = tt; state = on; }
+    if (state) onT += t - prev;
+    return { freq, duty: onT / win, count: rises.length };
+  }
+  function heat(e, ratio, rate, dt) { ratio = Math.min(ratio, 40); if (ratio > 1) e.heat += (ratio - 1) * dt * rate; else e.heat = Math.max(0, e.heat - dt * 0.2); }
   function fail(e, msg) {
     e.failed = true; e.heat = 1; e.I = 0; e.vc = 0; log(msg, true);
     const c = center(e), col = e.type === 'led' ? LEDC[e.props.color].c : '#ffb347';
@@ -399,7 +450,8 @@ export function createBench(cv, scope, hooks) {
       else if (BLOCKS[e.type]) {
         // Undo the rotation, then test against the body plus its row of pins.
         let lx = px / G - e.p.x, ly = py / G - e.p.y; for (let i = 0; i < (4 - e.rot) % 4; i++) [lx, ly] = [-ly, lx];
-        const [x0, y0, x1] = BLOCKS[e.type].box; if (lx < x0 || lx > x1 || ly < y0 || ly > 0.5) continue; d = 2;
+        const [x0, y0, x1] = BLOCKS[e.type].box, top = Math.min(y0, ...BLOCKS[e.type].pins.map((q) => q[2]));
+        if (lx < x0 || lx > x1 || ly < top - 0.5 || ly > 0.5) continue; d = 2;
       }
       else { d = distSeg(px, py, e.a.x * G, e.a.y * G, e.b.x * G, e.b.y * G); if (d > 8) continue; if (e.type === 'wire') d += 4; }
       if (d < bd) { bd = d; best = e; }
@@ -508,6 +560,12 @@ export function createBench(cv, scope, hooks) {
         if (e.failed) soot(c, 0, 14);
         break;
       }
+      case 'meter': {
+        line(0, 0, c - 16, 0); line(c + 16, 0, L, 0); ctx.save(); ctx.fillStyle = '#121212'; ctx.fillRect(c - 16, -11, 32, 22); ctx.restore(); ctx.strokeRect(c - 16, -11, 32, 22);
+        ctx.save(); ctx.translate(c, 0); ctx.rotate(-Math.atan2(by - ay, bx - ax)); ctx.shadowBlur = 0; ctx.font = `700 11px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = ink; ctx.fillText(p.mode, 0, 0); ctx.restore();
+        ctx.save(); ctx.fillStyle = '#e25545'; ctx.beginPath(); ctx.arc(3, 0, 3, 0, Math.PI * 2); ctx.fill(); ctx.restore(); // red probe end
+        break;
+      }
       case 'photo': case 'ntc': {
         line(0, 0, c - 14, 0); line(c + 14, 0, L, 0); ctx.strokeRect(c - 14, -6, 28, 12);
         if (e.type === 'photo') { ctx.save(); ctx.globalAlpha = 0.25 + 0.75 * p.light / 100; for (const o of [-5, 3]) { line(c + o - 7, -20, c + o, -10); line(c + o, -10, c + o - 4, -11); line(c + o, -10, c + o - 1, -14); } ctx.restore(); }
@@ -578,7 +636,7 @@ export function createBench(cv, scope, hooks) {
     ctx.save(); ctx.translate(e.p.x * G, e.p.y * G); ctx.rotate(e.rot * Math.PI / 2); if (ghost) ctx.globalAlpha = 0.45;
     const ink = e.failed ? C.dead : sel ? C.accent : C.ink;
     ctx.strokeStyle = ink; ctx.fillStyle = ink; ctx.lineWidth = 1.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    for (const [, px] of B.pins) line(px * G, 0, px * G, y1 * G);
+    for (const [, px, py] of B.pins) line(px * G, py * G, px * G, (py < y0 ? y0 : y1) * G);
     if (!e.failed) glow(ink, sel ? 10 : 4);
     const bx = x0 * G, by = y0 * G, bw = (x1 - x0) * G, bh = (y1 - y0) * G, k = 6;
     ctx.beginPath(); ctx.moveTo(bx + k, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + bh - k); ctx.lineTo(bx + bw - k, by + bh); ctx.lineTo(bx, by + bh); ctx.lineTo(bx, by + k); ctx.closePath();
@@ -591,7 +649,7 @@ export function createBench(cv, scope, hooks) {
     if (B.module) { ctx.save(); ctx.shadowBlur = 0; ctx.beginPath(); ctx.arc(bx + bw - 6, by + 6, 2.5, 0, Math.PI * 2); ctx.fillStyle = e.powered && !e.failed ? C.danger : '#2a2a2a'; ctx.fill(); ctx.restore(); }
     if (e.failed) soot(bx + bw / 2, by + bh / 2, 16);
     ctx.shadowBlur = 0; ctx.font = `500 8px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    if (cam.z > 0.5) for (const [name, px] of B.pins) { textFill(ctx, C.textFaint); ctx.fillText(name, px * G, 5); }
+    if (cam.z > 0.5) for (const [name, px, py] of B.pins) { textFill(ctx, C.textFaint); ctx.textBaseline = py < y0 ? 'bottom' : 'top'; ctx.fillText(name, px * G, py * G + (py < y0 ? -5 : 5)); }
     ctx.restore();
     if (!ghost) {
       const c = center(e), top = c.y - (y1 - y0) / 2 * G - (e.rot % 2 ? (x1 - x0 - (y1 - y0)) / 2 * G : 0);
@@ -657,6 +715,15 @@ export function createBench(cv, scope, hooks) {
     ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, dpr * (sx - cam.x * cam.z), dpr * (sy - cam.y * cam.z));
     drawGrid();
     for (const e of els) if (e.type === 'wire') drawTwo(e);
+    // Jump icons: a wire crossing another without a junction hops over it, so it is clear they are not connected.
+    // The lower wire stays straight through the gap; the upper one arcs over it.
+    for (const h of hops) {
+      const x = h.x * G, y = h.y * G, r = 5;
+      ctx.save(); ctx.translate(x, y); ctx.fillStyle = C.bg; ctx.beginPath(); ctx.arc(0, 0, r + 1.5, 0, Math.PI * 2); ctx.fill();
+      ctx.lineWidth = 1.6; ctx.strokeStyle = C.wire;
+      ctx.save(); ctx.rotate(h.under); ctx.beginPath(); ctx.moveTo(-r - 2, 0); ctx.lineTo(r + 2, 0); ctx.stroke(); ctx.restore();
+      ctx.rotate(h.ang); ctx.strokeStyle = multi.has(h.w) ? C.accent : C.wire; ctx.beginPath(); ctx.arc(0, 0, r, Math.PI, 0); ctx.stroke(); ctx.restore();
+    }
     for (const e of els) if (e.type !== 'wire') (e.type === 'bjt' ? drawBjt(e) : BLOCKS[e.type] ? drawBlock(e) : drawTwo(e));
     ctx.shadowBlur = 0;
     ctx.fillStyle = C.wire; for (const [x, y] of junctions) { ctx.beginPath(); ctx.moveTo(x * G, y * G - 4); ctx.lineTo(x * G + 4, y * G); ctx.lineTo(x * G, y * G + 4); ctx.lineTo(x * G - 4, y * G); ctx.closePath(); ctx.fill(); }
@@ -808,7 +875,16 @@ export function createBench(cv, scope, hooks) {
     if (e.type === 'bjt') e.props.pnp = !e.props.pnp; else { [e.a, e.b] = [e.b, e.a]; e.vc = -e.vc; }
     dirty = true; log(`Flipped ${e.name}.`); changed();
   }
-  function rotate(e) { if (e.locked || !isPoint(e.type)) return; checkpoint(); e.rot = (e.rot + 1) % 4; dirty = true; changed(); }
+  function rotate(e) {
+    if (!e || e.locked || e.type === 'wire') return;
+    checkpoint();
+    if (isPoint(e.type)) e.rot = (e.rot + 1) % 4;
+    else {
+      const cx = Math.round((e.a.x + e.b.x) / 2), cy = Math.round((e.a.y + e.b.y) / 2), turn = (q) => ({ x: cx - (q.y - cy), y: cy + (q.x - cx) });
+      e.a = turn(e.a); e.b = turn(e.b);
+    }
+    dirty = true; changed();
+  }
   function toggleSwitch(e) { checkpoint(); e.props.closed = !e.props.closed; log(`${e.name} ${e.props.closed ? 'closed' : 'opened'}.`); save(); changed(); }
   function remove(e) { if (e.locked) { log(`${e.name || 'That wire'} is part of the mission and cannot be removed.`); return; } checkpoint(); els = els.filter((x) => x !== e); if (selected === e) selected = null; multi.delete(e); dirty = true; changed(); }
   function repair(e) { e.failed = false; e.heat = 0; e.vc = 0; changed(); }
@@ -816,7 +892,7 @@ export function createBench(cv, scope, hooks) {
   // Mission parts stay put, but the player can still change what a sensor senses (light, motion, a knob…).
   const ENV_KEYS = ['motion', 'obstacle', 'touched', 'light', 'gas', 'moisture', 'distance', 'temp', 'hum', 'pos'];
   function setProp(e, k, v) { if (e.locked && !ENV_KEYS.includes(k)) return; checkpoint(`prop:${e.id}:${k}`); e.props[k] = v; save(); changed(); }
-  const allowedTool = (tl) => tl === 'select' || tl === 'pan' || tl === 'delete' || !allowed || allowed.includes(tl);
+  const allowedTool = (tl) => tl === 'select' || tl === 'pan' || tl === 'delete' || tl === 'meter' || !allowed || allowed.includes(tl);
   function setTool(tl) { if (!allowedTool(tl)) return; tool = tl; drawing = null; changed(); }
   function togglePlay() { running = !running; changed(); }
   function repairAll() { for (const e of els) { e.failed = false; e.heat = 0; e.vc = 0; e.flame = 0; e.hist = []; } t = 0; particles = []; dirty = true; log('All parts repaired and capacitors discharged.'); }
@@ -992,7 +1068,7 @@ export function createBench(cv, scope, hooks) {
     const k = ev.key.toLowerCase();
     if ((ev.key === 'Delete' || ev.key === 'Backspace') && multi.size) { ev.preventDefault(); removeSelected(); }
     else if (k === 'f' && selected && selected.type !== 'wire') flip(selected);
-    else if (k === 'r' && selected && isPoint(selected.type)) rotate(selected);
+    else if (k === 'r' && selected) rotate(selected);
     else if (ev.key === ' ' && !(tgt.closest && tgt.closest('button'))) { ev.preventDefault(); togglePlay(); }
     else if (ev.key === 'Escape') { setTool('select'); select(null); }
     else { const tl = TOOLS.find((x) => x && x[2].toLowerCase() === k); if (tl) setTool(tl[0]); }
@@ -1023,7 +1099,7 @@ export function createBench(cv, scope, hooks) {
     get els() { return els; }, get selected() { return selected; }, get selection() { return [...multi]; }, get canPaste() { return !!clip?.length; },
     copy, paste, duplicate, selectAll, removeSelected, exportCircuit, importCircuit,
     // Logic missions: the test flips named input switches and reads the voltage at named output parts.
-    byName: (n) => els.find((e) => e.name === n),
+    byName: (n) => els.find((e) => e.name === n), blinkStats,
     setInput(n, on) {
       const e = els.find((q) => q.name === n); if (!e) return;
       if (e.type === 'switch') e.props.closed = !!on;

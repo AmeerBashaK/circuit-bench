@@ -160,6 +160,103 @@ export const BLOCKS = {
   }),
 };
 
+/* ---------- logic gate ICs (74HC series, DIP-14) ---------- */
+// Pin 1 sits at the anchor; pins 1–7 run along the bottom row, pins 14–8 along the top row (pin 14 above pin 1).
+// Supply 2 to 6 V between VCC (14) and GND (7). Inputs read HIGH above half the supply; an unconnected input
+// reads LOW (a 1 MΩ leak to ground). Each output drives toward VCC or GND through about 25 Ω.
+const dip14 = (names) => names.map((n, i) => (i < 7 ? [n, i, 0] : [n, 13 - i, -4]));
+const QUAD = ['1A', '1B', '1Y', '2A', '2B', '2Y', 'GND', '3Y', '3A', '3B', '4Y', '4A', '4B', 'VCC'];
+const NOR_PINS = ['1Y', '1A', '1B', '2Y', '2A', '2B', 'GND', '3A', '3B', '3Y', '4A', '4B', '4Y', 'VCC'];
+const HEX = ['1A', '1Y', '2A', '2Y', '3A', '3Y', 'GND', '4Y', '4A', '5Y', '5A', '6Y', '6A', 'VCC'];
+function gateIC(part, label, pinNames, gates, fn) {
+  return {
+    label: `${part} ${label}`, pre: 'U', chip: true, pins: dip14(pinNames), box: [-0.7, -3.25, 6.7, -0.75],
+    def: () => ({}), fields: [], gates, fn,
+    value: (e) => (e.powered ? '' : 'NO POWER'),
+    stamp(h) {
+      const { e } = h, vcc = h.pin('VCC'), gnd = h.pin('GND'), vs = h.vn(vcc) - h.vn(gnd);
+      h.sg(vcc, gnd, 1 / 50000);
+      e.powered = vs >= 2;
+      const outs = gates.map(([ins, out]) => {
+        for (const i of ins) h.sg(h.pin(i), gnd, 1e-6);
+        return e.powered && fn(...ins.map((i) => h.vn(h.pin(i)) - h.vn(gnd) > vs / 2));
+      });
+      const conv = !e.outs || outs.every((o, i) => o === e.outs[i]); e.outs = outs;
+      if (e.powered) gates.forEach(([, out], i) => { const o = h.pin(out), g = 1 / 25; h.sg(o, gnd, g); h.si(gnd, o, g * (outs[i] ? vs : 0)); });
+      return conv;
+    },
+    post(h) {
+      const { e } = h, vcc = h.pin('VCC'), gnd = h.pin('GND'), vs = h.vn(vcc) - h.vn(gnd);
+      let worst = 0;
+      if (e.powered) gates.forEach(([, out], i) => { const I = ((e.outs[i] ? vs : 0) - (h.vn(h.pin(out)) - h.vn(gnd))) / 25; worst = Math.max(worst, Math.abs(I)); });
+      e.Vd = vs; e.I = worst; e.P = worst * worst * 25;
+      e.stress = Math.max(vs / 6, worst / 0.025);
+      h.heat(vs > 7 ? vs / 6 : vs < -0.5 ? 2 : worst / 0.035, 1.2);
+      if (e.heat >= 1) h.fail(vs > 7 ? `${e.name} burned out: ${vs.toFixed(1)} V on a chip rated for 2 to 6 V.` : vs < -0.5 ? `${e.name} burned out: its supply was wired backwards.` : `${e.name} burned out: an output tried to supply ${(worst * 1000).toFixed(0)} mA. Outputs give about 25 mA; use a resistor, and never join two outputs.`);
+    },
+    draw(d) {
+      const { ctx, G: g } = d; ctx.beginPath(); ctx.arc(-0.7 * g, -2 * g, 0.35 * g, -Math.PI / 2, Math.PI / 2); ctx.stroke(); // the notch marks pin 1's end
+      ctx.save(); ctx.shadowBlur = 0; ctx.font = `600 ${0.55 * g}px 'Geist Mono Variable', ui-monospace, monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = d.e.failed ? '#555' : '#cfcfcf'; ctx.fillText(part, 3 * g, -2.35 * g);
+      ctx.font = `400 ${0.42 * g}px 'Geist Mono Variable', ui-monospace, monospace`; ctx.fillStyle = '#8a8a8a'; ctx.fillText(label, 3 * g, -1.6 * g); ctx.restore();
+    },
+  };
+}
+
+/* ---------- 555 timer (DIP-8) ---------- */
+// Bottom row: 1 GND, 2 TRIG, 3 OUT, 4 RESET; top row (8 above 1): 8 VCC, 7 DIS, 6 THR, 5 CTRL.
+// Inside: CTRL sits at 2/3 of the supply. TRIG below half of CTRL sets the output HIGH and frees DIS;
+// THR above CTRL sets it LOW and shorts DIS to GND; RESET below 0.7 V forces LOW. RESET has a weak pull-up
+// here, but on real chips tie it to VCC.
+const TIMER = {
+  label: '555 timer', pre: 'U', chip: true, timer: true,
+  pins: [['GND', 0, 0], ['TRIG', 1, 0], ['OUT', 2, 0], ['RESET', 3, 0], ['VCC', 0, -4], ['DIS', 1, -4], ['THR', 2, -4], ['CTRL', 3, -4]],
+  box: [-0.7, -3.25, 3.7, -0.75], def: () => ({}), fields: [],
+  value: (e) => (!e.powered ? 'NO POWER' : e.q ? 'OUT HIGH' : 'OUT LOW'),
+  stamp(h) {
+    const { e } = h, vcc = h.pin('VCC'), gnd = h.pin('GND'), vs = h.vn(vcc) - h.vn(gnd);
+    h.sg(vcc, gnd, 1 / 1500); // about 3 mA quiescent current at 5 V
+    const ctrl = h.pin('CTRL'), gc = 1 / 3333; h.sg(ctrl, gnd, gc); h.si(gnd, ctrl, gc * (2 / 3) * Math.max(vs, 0));
+    h.sg(h.pin('RESET'), vcc, 1 / 100000);
+    for (const p of ['TRIG', 'THR']) h.sg(h.pin(p), gnd, 1e-9);
+    e.powered = vs >= 4.5;
+    const out = h.pin('OUT'), go = 1 / 10, high = e.powered && e.q;
+    h.sg(out, gnd, go); h.si(gnd, out, go * (high ? Math.max(0, vs - 1.5) : 0));
+    if (!high) h.sg(h.pin('DIS'), gnd, 1 / 10);
+    const conv = Math.abs(vs - (e.lastVs ?? vs)) < 1e-6; e.lastVs = vs; return conv;
+  },
+  post(h) {
+    const { e } = h, gnd = h.pin('GND'), v = (p) => h.vn(h.pin(p)) - h.vn(gnd), vs = v('VCC');
+    // Output current for this step, measured before the flip-flop decides the next state.
+    const target = e.powered && e.q ? Math.max(0, vs - 1.5) : 0, I = (target - v('OUT')) / 10;
+    if (vs >= 4.5) {
+      const vc = v('CTRL');
+      if (v('RESET') < 0.7) e.q = false;
+      else if (v('TRIG') < vc / 2) e.q = true;
+      else if (v('THR') > vc) e.q = false;
+    } else e.q = false;
+    e.Vd = vs; e.I = I; e.P = vs / 1500 * vs + I * I * 10;
+    e.stress = Math.max(vs / 16, Math.abs(I) / 0.2); h.heat(vs > 16 ? vs / 16 : vs < -0.5 ? 2 : Math.abs(I) / 0.25, 1.2);
+    if (e.heat >= 1) h.fail(vs > 16 ? `${e.name} burned out: ${vs.toFixed(1)} V on a 555 rated for 4.5 to 16 V.` : vs < -0.5 ? `${e.name} burned out: its supply was wired backwards.` : `${e.name} burned out: its output tried to supply ${(Math.abs(I) * 1000).toFixed(0)} mA (it gives about 200 mA).`);
+  },
+  draw(d) {
+    const { ctx, G: g, e } = d; ctx.beginPath(); ctx.arc(-0.7 * g, -2 * g, 0.35 * g, -Math.PI / 2, Math.PI / 2); ctx.stroke();
+    ctx.save(); ctx.shadowBlur = 0; ctx.font = `600 ${0.6 * g}px 'Geist Mono Variable', ui-monospace, monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = e.failed ? '#555' : '#cfcfcf'; ctx.fillText('555', 1.5 * g, -2.3 * g);
+    ctx.beginPath(); ctx.arc(1.5 * g, -1.45 * g, 0.22 * g, 0, Math.PI * 2); ctx.fillStyle = e.powered && e.q && !e.failed ? '#5fd38d' : '#2a2a2a'; ctx.fill(); ctx.restore();
+  },
+};
+const GATE_ICS = {
+  ic7400: gateIC('74HC00', 'quad NAND', QUAD, [[['1A', '1B'], '1Y'], [['2A', '2B'], '2Y'], [['3A', '3B'], '3Y'], [['4A', '4B'], '4Y']], (a, b) => !(a && b)),
+  ic7402: gateIC('74HC02', 'quad NOR', NOR_PINS, [[['1A', '1B'], '1Y'], [['2A', '2B'], '2Y'], [['3A', '3B'], '3Y'], [['4A', '4B'], '4Y']], (a, b) => !(a || b)),
+  ic7404: gateIC('74HC04', 'hex NOT', HEX, [1, 2, 3, 4, 5, 6].map((k) => [[`${k}A`], `${k}Y`]), (a) => !a),
+  ic7408: gateIC('74HC08', 'quad AND', QUAD, [[['1A', '1B'], '1Y'], [['2A', '2B'], '2Y'], [['3A', '3B'], '3Y'], [['4A', '4B'], '4Y']], (a, b) => a && b),
+  ic7432: gateIC('74HC32', 'quad OR', QUAD, [[['1A', '1B'], '1Y'], [['2A', '2B'], '2Y'], [['3A', '3B'], '3Y'], [['4A', '4B'], '4Y']], (a, b) => a || b),
+  ic7486: gateIC('74HC86', 'quad XOR', QUAD, [[['1A', '1B'], '1Y'], [['2A', '2B'], '2Y'], [['3A', '3B'], '3Y'], [['4A', '4B'], '4Y']], (a, b) => a !== b),
+  ic555: TIMER,
+};
+Object.assign(BLOCKS, GATE_ICS);
+
 /** What a sensor input means when a truth test switches it on or off (shown in truth tables). */
 export const INPUT_WORDS = {
   switch: ['open', 'closed'], button: ['up', 'pressed'], pir: ['still', 'motion'], touch: ['idle', 'touched'], ir: ['clear', 'object'],

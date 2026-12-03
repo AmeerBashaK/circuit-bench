@@ -10,10 +10,10 @@ src/
   App.jsx            Shell: header, mode tabs, Simulator and Missions panels, Settings, Inspector
   app.css            All layout and styling (Monohud provides the base components)
   engine.js          Simulator and Missions bench: parts, solver, canvas drawing, editing, undo
-  blocks.js          Multi-pin Simulator parts: potentiometer, 4-leg RGB LED, sensor modules
+  blocks.js          Multi-pin parts: potentiometer, 4-leg RGB LED, sensor modules, 555 timer, 74HC logic chips
   sound.js           Buzzer sound shared by both benches
   models.js          Device models shared by both solvers (diode/LED, transistor, LED colours)
-  missions.js        The 50 levels, goal checks, truth-table test, endless levels
+  missions.js        The 150 levels, goal checks, truth-table and sequence tests, endless levels
   projectFile.js     Saving and opening .cbench project files
   platform.js        Desktop vs touch behaviour switch
   ide/
@@ -40,14 +40,17 @@ packaging/
 
 - **Parts** are plain objects with a type, two end points on the grid (a transistor has one point and a rotation), properties such as resistance or colour, and live values (current, power, stress, heat).
 - **Topology:** every terminal on the same grid point is one node. A wire is split wherever another terminal lands on it, so a wire passing over a junction connects to it. Wires are low-resistance parts in the solver, not merged nodes.
-- **Solver:** modified nodal analysis. Each step builds the conductance matrix, stamps every part, and solves it with LU decomposition. Diodes, LEDs and transistors are non-linear, so the step repeats (Newton-Raphson, with voltage limiting) until it converges. Capacitors use backward Euler. Ground is the minus end of the first source.
+- **Solver:** modified nodal analysis. Each step builds the conductance matrix, stamps every part, and solves it with LU decomposition. Diodes, LEDs and transistors are non-linear, so the step repeats (Newton-Raphson, with voltage limiting) until it converges. If a step does not converge (fast switching in an astable, say) it is retried as four shorter steps, up to three levels deep. Capacitors use backward Euler. Ground is the minus end of the first source.
+- **Chips:** `blocks.js` parts have named pins and their own `stamp` and `post` hooks. Chip outputs are Norton sources (a 25 Ω driver for the 74HC gates). A gate reads an input as HIGH above half its supply, and has a 1 MΩ leak so an open input settles LOW. The 555 compares THR and TRIG against CTRL (2/3 of VCC through its divider) and keeps its flip-flop state between steps; OUT and DIS follow it.
+- **Multimeter:** volts is 10 MΩ across the probes, amps is 0.05 Ω in series (fuse at 10 A), ohms drives 1 mA from a 1 V source and reads the drop. It does not count as a part in missions.
+- **Wire hops:** after building the topology, every pair of wires that crosses mid-span (with no terminal there) is listed; the later wire is drawn with a hop over the earlier one.
 - **Stress and failure:** every part compares its current or power against its rating. Above the rating, heat builds up over time; when it reaches the limit the part fails, its effect plays (sparks, smoke, a flash, a shake) and the solver treats it as open.
 - **Editing:** tools for each part, select, pan and delete; group selection with a box or Shift + click; copy, paste and duplicate; undo and redo as snapshots of the layout. The open bench is saved to `localStorage` after every change.
 - **Missions API:** `load(setup, { allowed })` places a level's locked parts and limits the toolbox; `setInput`, `voltageAt` and `wiredTogether` let the truth-table test flip input switches and read outputs.
 
 ## Missions: `missions.js`
 
-Each level has a brief, a hint, the parts allowed, a `setup` that places locked parts, and either goals (checked every frame in `App.jsx`, all true for `hold` seconds) or a `logic` block (checked by `truthTest`). Each also carries a hidden `solution`, which the level test builds to prove it can be won. Progress is stored in `localStorage` under `cbh-unlocked`. See [MISSIONS.md](MISSIONS.md).
+Each level has a brief, a hint, the parts allowed, a `setup` that places locked parts, and either goals (checked every frame in `App.jsx`, all true for `hold` seconds) or a `logic` block (checked by `truthTest`; a `logic.sequence` runs a timed sequence test instead, which can also measure blink rate and duty cycle with `blinkStats`). Each also carries a hidden `solution`, which the level test builds to prove it can be won. Progress is stored in `localStorage` under `cbh-unlocked`. See [MISSIONS.md](MISSIONS.md).
 
 ## Maker IDE
 
@@ -55,15 +58,17 @@ Each level has a brief, a hint, the parts allowed, a `setup` that places locked 
 
 A layout is plain data: the board, the parts with their positions, and the wires as pairs of pin keys (`"part-id:PIN"`). `netlist(layout)` joins pins into nets with union-find, adding the links a real board has inside it (all GND pins, both pins that share a GPIO, every hole on a power rail strip). It reports which parts are powered, which GPIOs each part pin reaches, and whether power is shorted to GND.
 
+Every part except a board or a power rail can be turned in quarter turns (`rot` 0 to 3): `pinsOf` and `size` turn the pin positions, their sides and the footprint, and the bench draws the part upright and turns the canvas to match.
+
 `defaultLayout(board, parts)` builds a starter bench: the board, a power rail, and each part powered from the rail and wired to the board's default pin for its role. `sketchPins` reads the wiring back as pin names, so example sketches always use the pins that are actually wired.
 
 ### Wiring bench: `bench.js` and `router.js`
 
-The bench draws the board, parts and wires on a canvas with a pan and zoom camera. Wires are routed by `router.js`: an A* search on the grid that only moves in straight lines, turns at right angles, avoids parts, and never lets two wires share a segment (crossing is allowed). The bench handles dragging parts and groups, drawing and re-pinning wires, box selection, using selected parts (clicking a switch, scrolling a knob), and the failure effects.
+The bench draws the board, parts and wires on a canvas with a pan and zoom camera. Wires are routed by `router.js`: an A* search on the grid that only moves in straight lines, turns at right angles, avoids parts, and never lets two wires share a segment (crossing is allowed, and drawn with a hop). Routes are cached per layout, and a dragged part changes the layout once per grid step, so wires keep the same full routing while you drag as after you drop. When a part is turned, `placeTurned` tries spots around it and keeps the one where its wires route cheapest without clashing with other parts or pushing existing wires aside. The bench handles dragging parts and groups, drawing and re-pinning wires, box selection, using selected parts (clicking a switch, scrolling a knob), and the failure effects.
 
 ### Electrical solver: `circuit.js`
 
-The same nodal analysis as the Simulator, run on the netlist. Board power pins and GPIO outputs are voltage sources with a small internal resistance; `INPUT_PULLUP` is a 45 kΩ pull-up; sensors drive their outputs from their settings. `digitalRead` and `analogRead` read the real node voltage, so a floating pin or a weak divider behaves like the real thing. The board also has limits: a GPIO carrying too much current is warned about and then dies, and a supply short trips the board like a fuse until the short is removed.
+The same nodal analysis as the Simulator, run on the netlist. Board power pins and GPIO outputs are voltage sources with a small internal resistance; `INPUT_PULLUP` is a 45 kΩ pull-up; sensors drive their outputs from their settings. The 555 and the logic chips reuse the Simulator's `blocks.js` models through a small adapter, so both benches behave the same. `digitalRead` and `analogRead` read the real node voltage, so a floating pin or a weak divider behaves like the real thing. The board also has limits: a GPIO carrying too much current is warned about and then dies, and a supply short trips the board like a fuse until the short is removed.
 
 ### Sketch runtime: `runtime.js`
 

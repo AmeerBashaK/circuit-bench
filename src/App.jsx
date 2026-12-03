@@ -135,9 +135,10 @@ function Bench({ theme, setTheme, motion, setMotion, sound, setSound, setSurge, 
     const problems = logicRules(bench, m);
     setTruth({ rows: [], problems, running: true });
     report({ t: bench.t, msg: 'Testing the gate: every input combination in turn.' });
-    const settle = () => new Promise((resolve) => {
+    // Waits for simulated time to pass (half a second by default; timing levels ask for longer).
+    const settle = (sec = 0.5) => new Promise((resolve) => {
       const t0 = bench.t, start = Date.now();
-      const tick = () => (bench.t - t0 >= 0.5 || Date.now() - start > 4000 ? resolve() : setTimeout(tick, 50));
+      const tick = () => (bench.t - t0 >= sec || Date.now() - start > 4000 + sec * 2500 ? resolve() : setTimeout(tick, 50));
       tick();
     });
     const rows = await truthTest(bench, m, settle, (row, all) => setTruth({ rows: [...all], problems, running: true }));
@@ -281,7 +282,7 @@ function Bench({ theme, setTheme, motion, setMotion, sound, setSound, setSurge, 
         <Panel title={mode === 'game' ? `Mission ${pad(level)}` : 'Bench'} meta={bench ? `X${bench.center.x} Y${bench.center.y} / ${Math.round(bench.zoom * 100)}%` : ''} className="stage" enterDelay={120}>
           <div className="stage__wrap">
             <canvas ref={cvRef} className="stage__cv" aria-label="Circuit drawing area. Drag to draw parts, scroll to zoom, drag empty space to pan." />
-            <p className="stage__hint mh-micro">{bench ? HINTS[bench.tool] || (TYPES[bench.tool] ? (isPoint(bench.tool) ? `Click to place the ${TYPES[bench.tool].label.toLowerCase()}. Wire to its pins; R rotates it.` : `Drag between two grid points to place a ${TYPES[bench.tool].label.toLowerCase()}. The first point is the + side.`) : '') : ''}</p>
+            <p className="stage__hint mh-micro">{bench ? HINTS[bench.tool] || (TYPES[bench.tool] ? (isPoint(bench.tool) ? `Click to place the ${TYPES[bench.tool].label.toLowerCase()}. Wire to its pins; R rotates it.` : `Drag between two grid points to place a ${TYPES[bench.tool].label.toLowerCase()}. The first point is the + side; R rotates it.`) : '') : ''}</p>
             <div className="stage__zoom">
               <Button size="sm" variant="ghost" disabled={!bench?.canUndo} title="Ctrl + Z" onClick={() => bench.undo()}>Undo</Button>
               <Button size="sm" variant="ghost" disabled={!bench?.canRedo} title="Ctrl + Y" onClick={() => bench.redo()}>Redo</Button>
@@ -380,6 +381,7 @@ function MissionPanel({ m, game, goalState, unlocked, onRestart, onLevel, onRepa
 
 /** Truth table for logic levels: what each input combination should give, and what the circuit gave. */
 function TruthTable({ m, truth, onTest, disabled }) {
+  if (m.logic.sequence) return <SequenceTable m={m} truth={truth} onTest={onTest} disabled={disabled} />;
   const { inputs, outputs } = m.logic, rows = combos(inputs.length);
   // Sensor inputs show what they sense ("motion" / "still"); switch inputs and gate outputs show 1 / 0.
   const bit = (v) => (v ? '1' : '0');
@@ -406,6 +408,33 @@ function TruthTable({ m, truth, onTest, disabled }) {
       <p className="mh-micro">{m.logic.words ? 'The test sets each sensor both ways in turn. An output is on above 2 mA (a buzzer above 5 mA) and off below 0.5 mA; a meter reads HIGH at 3.0 V or more and LOW at 1.5 V or less.' : 'HIGH means 3.0 V or more, LOW means 1.5 V or less. The inputs read 5 V when their switch is on.'}</p>
       {truth?.problems?.map((p) => <p key={p} className="mission__fail">{p}</p>)}
       <Button size="sm" variant="primary" disabled={disabled || truth?.running} onClick={onTest}>{truth?.running ? 'Testing…' : m.logic.words ? 'Test circuit' : 'Test gate'}</Button>
+    </div>
+  );
+}
+
+/** Timing levels: a script of steps, each checked at its moment ("1 s after the press: L1 on"). */
+function SequenceTable({ m, truth, onTest, disabled }) {
+  const steps = m.logic.sequence.filter((st) => st.expect);
+  return (
+    <div className="truth">
+      <table className="truth__table">
+        <thead><tr><th>Step</th><th>Want</th><th>Got</th><th aria-label="Result" /></tr></thead>
+        <tbody>
+          {steps.map((st, i) => {
+            const r = truth?.rows?.[i], want = st.expect.map((x) => `${x.name} ${x.freqMin != null ? (x.freqMax === 0 ? 'steady' : `${x.freqMin}–${x.freqMax} Hz`) : x.min != null ? `${x.min}–${x.max} V` : x.on ? 'on' : 'off'}`);
+            return (
+              <tr key={i} data-ok={r ? (r.ok ? 'yes' : 'no') : undefined}>
+                <td>{st.label}</td><td>{want.join(', ')}</td>
+                <td className="truth__volts">{r ? r.got.join(', ') : '–'}</td>
+                <td className="truth__mark">{r ? (r.ok ? '✓' : '✗') : ''}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="mh-micro">The test runs these steps in order on the live circuit, waiting the stated time before each check.</p>
+      {truth?.problems?.map((p) => <p key={p} className="mission__fail">{p}</p>)}
+      <Button size="sm" variant="primary" disabled={disabled || truth?.running} onClick={onTest}>{truth?.running ? 'Testing…' : 'Run the test'}</Button>
     </div>
   );
 }
@@ -496,7 +525,7 @@ function Inspector({ bench, sel, onRepaired }) {
         </>}
         <div className="row row--wrap">
           {e.type !== 'wire' && !e.locked && <Button size="sm" onClick={() => bench.flip(e)}>{bjt ? 'NPN / PNP' : 'Flip'}</Button>}
-          {bjt && !e.locked && <Button size="sm" onClick={() => bench.rotate(e)}>Rotate</Button>}
+          {!e.locked && e.type !== 'wire' && <Button size="sm" onClick={() => bench.rotate(e)}>Rotate</Button>}
           {e.type === 'switch' && <Button size="sm" onClick={() => bench.toggleSwitch(e)}>{e.props.closed ? 'Open' : 'Close'}</Button>}
           {e.type === 'button' && <Button size="sm" onPointerDown={() => bench.press(e, true)} onPointerUp={() => bench.press(e, false)} onPointerLeave={() => e.props.pressed && bench.press(e, false)}>{e.props.pressed ? 'Pressed' : 'Hold to press'}</Button>}
           {(e.failed || e.heat > 0) && <Button size="sm" onClick={() => { bench.repair(e); onRepaired?.(); }}>Repair</Button>}

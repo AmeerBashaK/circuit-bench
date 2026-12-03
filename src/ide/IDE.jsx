@@ -5,11 +5,12 @@ import { friendlyError, lintSketch } from './lint.js';
 import { tokenLines } from './highlight.js';
 import { touchUI } from '../platform.js';
 import { SKETCHES, fillSketch } from './examples.js';
-import { BOARDS, BOARD_ITEMS, CAPS, CAP_VOLTS, COMPONENTS, RAIL_LENGTHS, railHoles, resizeRail, MODULES, PARTS, RESISTORS, componentDemo, rgbDemo, defaultLayout, fmtR, netlist, newId, partLabels, propsOf, sketchPins } from './boards.js';
+import { canRotate, turns, BOARDS, BOARD_ITEMS, CAPS, CAP_VOLTS, COMPONENTS, RAIL_LENGTHS, railHoles, resizeRail, MODULES, PARTS, RESISTORS, componentDemo, rgbDemo, defaultLayout, fmtR, netlist, newId, partLabels, propsOf, sketchPins } from './boards.js';
 import { createCircuit } from './circuit.js';
 import { LESSONS, LESSON_ITEMS } from './lessons.js';
 import { LEDC } from '../models.js';
 import { createWiringBench } from './bench.js';
+import { placeTurned } from './router.js';
 import { finite, openProject, saveProject } from '../projectFile.js';
 
 const store = {
@@ -22,7 +23,7 @@ const USE_HINT = {
   ir: 'Click it to put an object in front', pot: 'Scroll on it to turn the knob', ldr: 'Scroll on it to change the light',
   soil: 'Scroll on it to make the soil wetter or drier', sonar: 'Scroll on it to move the object nearer or further',
   dht: 'Scroll on it to change the temperature (Shift + scroll: humidity)',
-  gas: 'Scroll on it to add or clear gas in the air', touch: 'Hold the mouse on it to touch it',
+  gas: 'Scroll on it to add or clear gas in the air', photo: 'Scroll on it to change the light', ntc: 'Scroll on it to warm it up or cool it down', meter: 'Choose volts, amps or ohms in the Parts panel', touch: 'Hold the mouse on it to touch it',
 };
 const BAUDS = [9600, 57600, 115200].map((b) => ({ value: b, label: `${b} baud` }));
 const SKETCH_ITEMS = Object.entries(SKETCHES).map(([value, s]) => ({ value, label: s.name }));
@@ -374,8 +375,9 @@ export function IDE({ active }) {
 
   const rotateSelected = () => {
     const s = bench.current?.selection, L = refs.current.layout; if (s?.kind !== 'obj') return;
-    const o = L.objects.find((q) => q.id === s.id); if (!o || !PARTS[o.type]?.axial) return;
-    commit({ ...L, objects: L.objects.map((q) => (q.id === o.id ? { ...q, rot: ((q.rot || 0) + 1) % 2 } : q)) });
+    const o = L.objects.find((q) => q.id === s.id); if (!canRotate(o)) return;
+    const t = placeTurned(L, o.id, (turns(o) + 1) % 4); // turned, then moved to the spot where its wires route best
+    commit({ ...L, objects: L.objects.map((q) => (q.id === o.id ? t : q)) });
   };
   const setProps = (id, patch) => commit((L) => ({ ...L, objects: L.objects.map((q) => (q.id === id ? { ...q, props: { ...q.props, ...patch } } : q)) }));
 
@@ -410,6 +412,8 @@ export function IDE({ active }) {
     else if (o.type === 'sonar') bump('distance', 5, 0, 450);
     else if (o.type === 'dht') { if (shift) bump('hum', 1, 20, 90); else bump('temp', 1, 0, 50); }
     else if (o.type === 'gas') bump('gas', 2, 0, 100);
+    else if (o.type === 'photo') bump('light', 5, 0, 100);
+    else if (o.type === 'ntc') bump('temp', 2, -10, 80);
   };
   const wave = (id) => {
     clearTimeout(timers.current[id]); setPartEnv(id, { motion: true });
@@ -451,9 +455,9 @@ export function IDE({ active }) {
           <div className="wb__stage">
             <canvas ref={benchCv} className="wb__cv" tabIndex={0} aria-label="Wiring bench. Drag from a pin to another pin to add a jumper wire. Drag parts to move them, drag empty space to pan, scroll to zoom."
               onKeyDown={(e) => { if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeSelected(); } if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey) rotateSelected(); if (e.key === 'Escape') bench.current?.select(null); }} />
-            <p className="stage__hint mh-micro">{selection ? `${USE_HINT[selObj?.type] ? `${USE_HINT[selObj.type]} · ` : ''}DEL removes the selected ${selection.kind === 'wire' ? 'wire' : 'part'}${selObj && PARTS[selObj.type]?.axial ? ' · R rotates it' : ''}` : `Drag pin to pin to add a wire. Click a wire, then drag its end handle to move it to another pin. ${touchUI ? 'Select: drag empty space to box-select. Pan: drag to move around. Two fingers pan and pinch.' : 'Drag empty space to pan, Shift+drag to box-select.'} Ctrl+Z undoes. Scroll to zoom.`}</p>
+            <p className="stage__hint mh-micro">{selection ? `${USE_HINT[selObj?.type] ? `${USE_HINT[selObj.type]} · ` : ''}DEL removes the selected ${selection.kind === 'wire' ? 'wire' : 'part'}${canRotate(selObj) ? ' · R rotates it' : ''}` : `Drag pin to pin to add a wire. Click a wire, then drag its end handle to move it to another pin. ${touchUI ? 'Select: drag empty space to box-select. Pan: drag to move around. Two fingers pan and pinch.' : 'Drag empty space to pan, Shift+drag to box-select.'} Ctrl+Z undoes. Scroll to zoom.`}</p>
             <div className="stage__zoom">
-              {selObj && PARTS[selObj.type]?.axial && <Button size="sm" variant="ghost" onClick={rotateSelected}>Rotate</Button>}
+              {canRotate(selObj) && <Button size="sm" variant="ghost" onClick={rotateSelected}>Rotate</Button>}
               {groupSize > 0 && !(groupSize === 1 && selObj?.kind === 'board') && <Button size="sm" variant="danger" onClick={removeSelected}>{groupSize > 1 ? `Delete ${groupSize}` : 'Delete'}</Button>}
               {touchUI && <span className="zoomgroup" role="group" aria-label="Bench tool">
                 <Button size="sm" variant={benchTool === 'select' ? 'secondary' : 'ghost'} aria-pressed={benchTool === 'select'} title="Drag empty space to box-select" onClick={() => pickTool('select')}>Select</Button>
@@ -591,6 +595,10 @@ function PartRow({ part, env, pinLabel, selected, label, state, onRepair, setPro
         <Slider label={`Temperature · ${env.temp} °C`} thumbLabel="Temperature" min={0} max={50} value={env.temp} hideScale onValueChange={(v) => set({ temp: v })} />
         <Slider label={`Humidity · ${env.hum}%`} thumbLabel="Humidity" min={20} max={90} value={env.hum} hideScale onValueChange={(v) => set({ hum: v })} />
       </>}
+      {obj.type === 'photo' && <Slider label={`Light on it · ${env.light}%`} thumbLabel="Light" min={0} max={100} value={env.light} hideScale onValueChange={(v) => set({ light: v })} />}
+      {obj.type === 'ntc' && <Slider label={`Temperature · ${env.temp} °C`} thumbLabel="Temperature" min={-10} max={80} value={env.temp} hideScale onValueChange={(v) => set({ temp: v })} />}
+      {obj.type === 'meter' && <div className="row row--between"><Select items={[{ value: 'V', label: 'Volts (V)' }, { value: 'A', label: 'Amps (A)' }, { value: 'Ω', label: 'Ohms (Ω)' }]} value={pr.mode} onValueChange={(v) => setProps({ mode: v })} aria-label="Meter mode" /><span className="mh-micro">{s.failed ? 'FUSE BLOWN' : s.reading || '—'}</span></div>}
+      {PARTS[obj.type]?.chip && <span className="mh-micro">{s.failed ? 'BURNED OUT' : s.powered ? (obj.type === 'ic555' ? (s.q ? 'Running: OUT HIGH' : 'Running: OUT LOW') : 'Powered') : 'No power: VCC to +, GND to −'}</span>}
       {obj.type === 'gas' && <>
         <Slider label={`Gas or smoke in the air · ${env.gas}%`} thumbLabel="Gas level" min={0} max={100} value={env.gas} hideScale onValueChange={(v) => set({ gas: v })} />
         <Slider label={`Alarm level (onboard knob) · ${env.threshold}%`} thumbLabel="Alarm level" min={5} max={95} value={env.threshold} hideScale onValueChange={(v) => set({ threshold: v })} />

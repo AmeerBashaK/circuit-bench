@@ -1,7 +1,7 @@
 // Wiring bench: an infinite grid where a board, sensor modules and a power rail sit, joined by
 // jumper wires dragged from pin to pin. Drawing only; the netlist lives in boards.js.
 import { touchUI } from '../platform.js';
-import { BOARDS, MODULES, NO_POWER_LED, PARTS, def, fmtR, pinsOf, propsOf, railHoles, resizeRail, size } from './boards.js';
+import { BOARDS, MODULES, NO_POWER_LED, PARTS, def, fmtR, pinsOf, propsOf, railHoles, resizeRail, size, turns } from './boards.js';
 import { LEDC } from '../models.js';
 import { previewRouter, routeAll } from './router.js';
 
@@ -78,12 +78,13 @@ export function createWiringBench(cv, opts) {
     pts.push(s2, p2);
     return pts.filter((q, i) => i === 0 || q[0] !== pts[i - 1][0] || q[1] !== pts[i - 1][1]);
   }
-  // Full routes are cached per layout; while a part is being dragged, wires fall back to the quick route.
+  // Full routes are cached per layout. Dragging a part changes the layout once per grid step, and each step
+  // gets the same full route it will have when dropped, so wires never jump between two styles.
   let routeCache = { layout: null, map: null };
   function routedPath(w, i) {
     const L = layout();
-    if (!drag && routeCache.layout !== L) routeCache = { layout: L, map: routeAll(L) };
-    const r = !drag && routeCache.map?.get(w.id);
+    if (routeCache.layout !== L) routeCache = { layout: L, map: routeAll(L) };
+    const r = routeCache.map?.get(w.id);
     if (r) return r.map(([x, y]) => [x * G, y * G]);
     const a = pinByKey(w.a), b = pinByKey(w.b);
     return a && b ? wirePath(a, b, i) : null;
@@ -205,6 +206,13 @@ export function createWiringBench(cv, opts) {
     ctx.strokeStyle = ink; ctx.fillStyle = ink; ctx.lineWidth = 1.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     if (isSel) { ctx.shadowColor = C.accent; ctx.shadowBlur = 8; }
     switch (o.type) {
+      case 'photo': case 'ntc': {
+        line(0, 0, c - 14, 0); line(c + 14, 0, L, 0); ctx.fillStyle = s.failed ? '#141414' : o.type === 'photo' ? '#c9a86a' : '#3a6fb0';
+        ctx.beginPath(); ctx.roundRect(c - 14, -7, 28, 14, 7); ctx.fill(); ctx.stroke(); ctx.shadowBlur = 0;
+        if (o.type === 'photo') { ctx.beginPath(); for (let i = 0; i < 6; i++) ctx.lineTo(c - 9 + i * 3.6, i % 2 ? -3 : 3); ctx.stroke(); }
+        else { line(c - 10, 5, c + 10, -5); }
+        break;
+      }
       case 'resistor': {
         line(0, 0, c - 20, 0); line(c + 20, 0, L, 0);
         const hot = !s.failed && s.heat > 0.05;
@@ -250,11 +258,11 @@ export function createWiringBench(cv, opts) {
     for (const p of pinsOf(o)) drawPin(p, live, null);
   }
 
-  const DIALS = ['pot', 'ldr', 'soil', 'sonar', 'dht', 'gas']; // parts that turn with the scroll wheel once selected
+  const DIALS = ['pot', 'ldr', 'soil', 'sonar', 'dht', 'gas', 'photo', 'ntc']; // parts that turn with the scroll wheel once selected
   const servoNow = new Map(); // servo id -> angle the horn shows now
   function drawPart(o, live) {
     if (PARTS[o.type].axial) { drawAxial(o, live); return; }
-    const P = PARTS[o.type], x = o.x * G, y = o.y * G, w = size(o).w * G, h = P.h * G, isSel = group.objs.has(o.id);
+    const P = PARTS[o.type], x = o.x * G, y = o.y * G, w = (o.type === 'rail' ? size(o).w : P.w) * G, h = P.h * G, isSel = group.objs.has(o.id), r = turns(o), sz = size(o);
     const powered = live?.powered?.get(o.id), env = live?.env?.[o.id] || {};
     ctx.save();
     if (o.type === 'rail') {
@@ -271,6 +279,8 @@ export function createWiringBench(cv, opts) {
       for (const p of pinsOf(o)) { const px = p.ax * G, py = p.ay * G, hv = hover?.key === p.key; ctx.fillStyle = hv ? C.accent : '#050505'; ctx.fillRect(px - 3, py - 3, 6, 6); ctx.strokeStyle = hv ? C.accent : '#3a3a3a'; ctx.strokeRect(px - 3, py - 3, 6, 6); }
       return;
     }
+    // A turned part is drawn upright, then the canvas is turned so it lands in its turned box.
+    if (r) { ctx.translate(x + sz.w * G / 2, y + sz.h * G / 2); ctx.rotate(r * Math.PI / 2); ctx.translate(-(x + w / 2), -(y + h / 2)); }
     chamfer(x, y, w, h, 8); ctx.fillStyle = '#101010'; ctx.fill();
     ctx.strokeStyle = isSel ? C.accent : C.line; ctx.lineWidth = isSel ? 1.6 : 1; if (isSel) { ctx.shadowColor = C.accent; ctx.shadowBlur = 10; } ctx.stroke(); ctx.shadowBlur = 0;
     ctx.strokeStyle = C.ink; ctx.lineWidth = 1.2;
@@ -327,6 +337,22 @@ export function createWiringBench(cv, opts) {
         ctx.beginPath(); ctx.arc(hx, hy, 6, 0, Math.PI * 2); ctx.fillStyle = '#ddd'; ctx.fill();
         ctx.lineWidth = 5; ctx.strokeStyle = '#e8e8e8'; line(hx, hy, hx + Math.cos(a) * G * 1.7, hy - Math.sin(a) * G * 1.7); ctx.lineWidth = 1.2; ctx.strokeStyle = C.ink;
         text(`${Math.round(deg)}°`, x + w - 12, y + h - 14, 8.5, target == null ? C.faint : C.ink, 'right');
+        break;
+      }
+      case 'meter': {
+        const s = live?.circuit?.get(o.id) || {}, pr = propsOf(o);
+        ctx.fillStyle = '#c8a400'; ctx.fillRect(x + 6, y + 6, w - 12, h - 10); ctx.strokeRect(x + 6, y + 6, w - 12, h - 10);
+        ctx.fillStyle = '#0d1a0d'; ctx.fillRect(x + 10, y + 10, w - 20, 18);
+        text(s.failed ? 'FUSE' : s.reading || '—', cx, y + 19, 10, '#9ef09e', 'center', 700);
+        text(pr.mode, cx, y + h - 10, 9, '#111', 'center', 700);
+        break;
+      }
+      case 'ic555': case 'ic7400': case 'ic7402': case 'ic7404': case 'ic7408': case 'ic7432': case 'ic7486': {
+        const s = live?.circuit?.get(o.id) || {};
+        ctx.fillStyle = '#151515'; ctx.fillRect(x + 4, y + 8, w - 8, h - 16); ctx.strokeRect(x + 4, y + 8, w - 8, h - 16);
+        ctx.beginPath(); ctx.arc(x + 4, y + h / 2, 5, -Math.PI / 2, Math.PI / 2); ctx.stroke();
+        text(P.name.split(' ')[0], cx, y + h / 2 - 5, 10, C.ink, 'center', 700);
+        text(o.type === 'ic555' ? (s.powered ? (s.q ? 'OUT HIGH' : 'OUT LOW') : 'NO POWER') : (s.powered ? P.name.split(' ').slice(1).join(' ') : 'NO POWER'), cx, y + h / 2 + 7, 8, s.powered ? C.faint : C.danger, 'center');
         break;
       }
       case 'gas': {
@@ -402,16 +428,37 @@ export function createWiringBench(cv, opts) {
     // Power LED on each module, like the real breakout boards.
     if (MODULES.includes(o.type) && !NO_POWER_LED.includes(o.type)) { ctx.beginPath(); ctx.arc(x + w - 8, y + 8, 2.5, 0, Math.PI * 2); ctx.fillStyle = powered ? C.danger : '#2a2a2a'; if (powered) { ctx.shadowColor = C.danger; ctx.shadowBlur = 6; } ctx.fill(); ctx.shadowBlur = 0; }
     ctx.restore();
-    const pinsUp = P.pins[0]?.side === 'top';
-    text((MODULES.includes(o.type) ? P.name : `${live?.labels?.get(o.id) || ''} ${o.type === 'pot' ? fmtR(propsOf(o).R) : P.name}`).toUpperCase(), x, pinsUp ? y + h + 11 : y - 9, 9, C.ink, 'left', 600);
-    for (const p of pinsOf(o)) {
+    const pins = pinsOf(o), pinsUp = pins.some((p) => p.side === 'top');
+    text((MODULES.includes(o.type) ? P.name : `${live?.labels?.get(o.id) || ''} ${o.type === 'pot' ? fmtR(propsOf(o).R) : P.name}`).toUpperCase(), x, pinsUp ? y + sz.h * G + 11 : y - 9, 9, C.ink, 'left', 600);
+    for (const p of pins) {
       drawPin(p, live, null);
-      if (cam.z > 0.55) { const up = p.side === 'top'; ctx.save(); ctx.translate(p.ax * G, p.ay * G + (up ? -9 : 9)); ctx.rotate(-Math.PI / 2); text(p.name, 0, 0, 8, C.faint, up ? 'left' : 'right'); ctx.restore(); }
+      if (cam.z > 0.55) {
+        const v = p.side === 'top' || p.side === 'bottom', out = p.side === 'top' || p.side === 'left' ? -9 : 9;
+        if (v) { ctx.save(); ctx.translate(p.ax * G, p.ay * G + out); ctx.rotate(-Math.PI / 2); text(p.name, 0, 0, 8, C.faint, out < 0 ? 'left' : 'right'); ctx.restore(); }
+        else text(p.name, p.ax * G + out, p.ay * G, 8, C.faint, out < 0 ? 'right' : 'left');
+      }
     }
   }
 
+  // Where two routed wires cross (straight through, not at a joint), draw a hop on the later one.
+  function wireHops(paths) {
+    const segs = paths.map((P) => (P ? P.slice(1).map((q, k) => [P[k], q]) : []));
+    const out = [];
+    for (let j = 0; j < segs.length; j++) for (const [a, b] of segs[j]) {
+      const hz = a[1] === b[1]; if (!hz && a[0] !== b[0]) continue;
+      for (let i = 0; i < j; i++) for (const [c, d] of segs[i]) {
+        const hz2 = c[1] === d[1]; if (hz2 === hz || (!hz2 && c[0] !== d[0])) continue;
+        const [x, y] = hz ? [c[0], a[1]] : [a[0], c[1]];
+        const inA = hz ? x > Math.min(a[0], b[0]) + 1 && x < Math.max(a[0], b[0]) - 1 : y > Math.min(a[1], b[1]) + 1 && y < Math.max(a[1], b[1]) - 1;
+        const inC = hz2 ? x > Math.min(c[0], d[0]) + 1 && x < Math.max(c[0], d[0]) - 1 : y > Math.min(c[1], d[1]) + 1 && y < Math.max(c[1], d[1]) - 1;
+        if (inA && inC) out.push({ x, y, hz, j });
+      }
+    }
+    return out;
+  }
   function drawWires() {
     const ws = layout().wires;
+    const paths = ws.map((w, i) => (wiring?.replace?.id === w.id ? null : routedPath(w, i)));
     ws.forEach((w, i) => {
       if (wiring?.replace?.id === w.id) return;
       const P = routedPath(w, i); if (!P) return;
@@ -425,6 +472,13 @@ export function createWiringBench(cv, opts) {
       if (isSel) for (const [hx, hy] of [P[0], P[P.length - 1]]) { ctx.beginPath(); ctx.arc(hx, hy, 7, 0, Math.PI * 2); ctx.lineWidth = 1.6; ctx.strokeStyle = C.accent; ctx.setLineDash([]); ctx.stroke(); }
       ctx.restore();
     });
+    for (const h of wireHops(paths)) {
+      const col = wireColor(ws[h.j], h.j), r = 5;
+      ctx.save(); ctx.fillStyle = '#0a0a0a'; ctx.fillRect(h.x - r - 1, h.y - r - 1, 2 * r + 2, 2 * r + 2);
+      ctx.translate(h.x, h.y); ctx.rotate(h.hz ? 0 : Math.PI / 2);
+      ctx.strokeStyle = col; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.arc(0, 0, r, Math.PI, 0); ctx.stroke();
+      ctx.restore();
+    }
     if (wiring) {
       const a = wiring.from, onPin = hover && hover.key !== a.key;
       const target = onPin ? hover : { ax: Math.round(wiring.x / G), ay: Math.round(wiring.y / G), free: true };

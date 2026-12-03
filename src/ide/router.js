@@ -49,6 +49,52 @@ function routeOnce(layout, order) {
 }
 
 /**
+ * Where to put a part after turning it. Tries spots around where it turned (about its own centre) and keeps the
+ * one whose wires route cheapest: no clash with other parts or pins, fewest bends, crossings and overlaps, no
+ * existing wire forced to move, and as little shift as possible. Returns the turned object.
+ */
+export function placeTurned(layout, id, rot) {
+  const o0 = layout.objects.find((q) => q.id === id); if (!o0) return null;
+  const s0 = size(o0), turned = { ...o0, rot }, s1 = size(turned);
+  const cx = o0.x + s0.w / 2, cy = o0.y + s0.h / 2, bx = Math.round(cx - s1.w / 2), by = Math.round(cy - s1.h / 2);
+  const others = layout.objects.filter((q) => q.id !== id);
+  const boxes = others.map((q) => { const z = size(q); return [q.x, q.y, q.x + z.w, q.y + z.h]; });
+  const otherPins = new Set(others.flatMap((q) => pinsOf(q).map((p) => k(p.ax, p.ay))));
+  const mine = layout.wires.filter((w) => w.a.startsWith(id + ':') || w.b.startsWith(id + ':'));
+  const routes = routeAll(layout);
+  let best = null;
+  for (let r = 0; r <= 3; r++) for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+    const c = { ...turned, x: bx + dx, y: by + dy };
+    // No overlapping another part (a one-square gap is left so pins never touch).
+    if (boxes.some(([x0, y0, x1, y1]) => c.x <= x1 && c.x + s1.w >= x0 && c.y <= y1 && c.y + s1.h >= y0)) continue;
+    if (pinsOf(c).some((p) => otherPins.has(k(p.ax, p.ay)))) continue;
+    const L = { ...layout, objects: layout.objects.map((q) => (q.id === id ? c : q)) };
+    const env = makeEnv(L);
+    let score = (Math.abs(dx) + Math.abs(dy)) * 3;
+    // Existing wires that would now run through the part have to move: count them.
+    for (const w of layout.wires) {
+      if (mine.includes(w)) continue;
+      const p = routes.get(w.id); if (!p) continue;
+      let hit = false;
+      for (let i = 1; i < p.length && !hit; i++) {
+        const [ax, ay] = p[i - 1], [qx, qy] = p[i], sx = Math.sign(qx - ax), sy = Math.sign(qy - ay);
+        for (let x = ax, y = ay; ; x += sx, y += sy) { if (env.blocked.has(k(x, y))) { hit = true; break; } if (x === qx && y === qy) break; }
+      }
+      if (hit) score += 60; else env.markPath(p, [w.a, w.b]);
+    }
+    for (const w of mine) {
+      const a = env.pins.get(w.a), b = env.pins.get(w.b), p = a && b && env.route(a, b, 20000);
+      if (!p) { score += 500; continue; }
+      score += p.cost; env.markPath(p, [w.a, w.b]);
+    }
+    if (!best || score < best.score) best = { score, obj: c };
+    if (best.score <= 0) break;
+  }
+  return best?.obj || turned;
+}
+
+/**
  * Live preview for a wire being dragged: the other wires keep their current routes as obstacles, and only the
  * dragged wire is searched, so it is fast enough to run on every pointer move.
  * Returns (fromPin, target) -> path, where target is a pin or a free grid point { ax, ay, free: true }.
@@ -112,7 +158,7 @@ function makeEnv(layout) {
     for (let r = 0; r < 25; r++) for (let dx = -r; dx <= r; dx++) for (const dy of r ? [-(r - Math.abs(dx)), r - Math.abs(dx)] : [0]) if (open(x + dx, y + dy)) return { ax: x + dx, ay: y + dy, free: true };
     return null;
   };
-  return { pins, route, markPath, nearestOpen };
+  return { pins, blocked, route, markPath, nearestOpen };
 
   // Strict first; if the wire is fenced in, allow the least overlap needed so it still lands on 90° turns.
   function route(a, b, budget = MAX_EXPAND) { return search(a, b, false, budget) || search(a, b, true, budget); }
@@ -166,7 +212,9 @@ function makeEnv(layout) {
     for (let id = found.id; id; id = prev.get(id)) { const [x, y] = id.split(',').map(Number); pts.push([x, y]); }
     pts.reverse();
     const full = b.free ? [[a.ax, a.ay], ...pts] : [[a.ax, a.ay], ...pts, [b.ax, b.ay]];
-    // Keep only the corners.
-    return full.filter((p, i) => i === 0 || i === full.length - 1 || (full[i - 1][0] - p[0]) * (full[i + 1][1] - p[1]) !== (full[i - 1][1] - p[1]) * (full[i + 1][0] - p[0]));
+    // Keep only the corners. The search cost rides along for placement scoring.
+    const out = full.filter((p, i) => i === 0 || i === full.length - 1 || (full[i - 1][0] - p[0]) * (full[i + 1][1] - p[1]) !== (full[i - 1][1] - p[1]) * (full[i + 1][0] - p[0]));
+    out.cost = found.g;
+    return out;
   }
 }

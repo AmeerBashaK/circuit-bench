@@ -10,19 +10,21 @@ The original single-file version of the simulator is on the `main` branch. This 
 
 ### Simulator
 
-An open, infinite bench for building any circuit from wires, resistors, capacitors, diodes, LEDs, NPN and PNP transistors, switches, push buttons, buzzers, potentiometers, a 4-leg RGB LED, and DC and AC sources. The **More parts** menu adds a photoresistor, a thermistor and sensor modules (PIR motion, ultrasonic, IR obstacle, touch, MQ-2 gas, light, soil moisture and DHT11). They work with nothing but a battery, so a sensor can switch an LED or a buzzer directly or through a transistor.
+An open, infinite bench for building any circuit from wires, resistors, capacitors, diodes, LEDs, NPN and PNP transistors, switches, push buttons, buzzers, potentiometers, a 4-leg RGB LED, and DC and AC sources. The **More parts** menu adds a 555 timer, the 74HC logic chips (00 NAND, 02 NOR, 04 NOT, 08 AND, 32 OR, 86 XOR), a photoresistor, a thermistor and sensor modules (PIR motion, ultrasonic, IR obstacle, touch, MQ-2 gas, light, soil moisture and DHT11). They work with nothing but a battery, so a sensor can switch an LED or a buzzer directly or through a transistor.
 
 - Current flows along the wires as moving dots, LEDs glow with their real brightness, and capacitors charge and discharge.
 - Overloaded parts fail with their own effect: LEDs and diodes burst, capacitors explode, resistors burn, transistors crack.
 - Select any part to see its voltage and current on the probe plot, its health bar and its load against its rating.
 - Load an example circuit, or save your circuit to a `.cbench` file and open it again later. Examples include an RGB LED you switch colour by colour or mix with three knobs, and sensor demos.
 - Buzzers really beep (you can mute them in Settings).
+- A **Multimeter** tool measures volts (probes across a part), amps (meter in series) or ohms (circuit unpowered). On amps it is a short circuit, so putting it across a supply blows its fuse, as on a real meter.
+- Where two wires cross without a junction, one hops over the other, so it is clear they are not connected.
 
 ### Missions
 
-A hundred hand-made levels in twelve chapters. The first fifty teach electronics one idea at a time, from closing your first loop to building a full adder out of transistors and diodes. The next fifty teach sensors: powering a module, reading digital and analog sensors, active-LOW outputs, switching loads with transistors, combining sensors with logic, the RGB LED, and finished projects such as a smart night lamp, a parking sensor and a home security alarm. Most levels set goals that must hold for a few seconds (an LED between 12 and 18 mA, a capacitor charged above 8 V). Logic and sensor levels are checked with a truth table: press **Test gate** (or **Test circuit**) and every input combination, or every sensor state, is tried in turn.
+A hundred and fifty hand-made levels in fourteen chapters. The first fifty teach electronics one idea at a time, from closing your first loop to building a full adder out of transistors and diodes. The next twenty-five use real 74HC logic chips and the 555 timer (gates, adders, a one-shot timer). Then twenty-five teach the astable multivibrator: how a capacitor charges, the two-transistor flasher, and the 555 astable tuned to an exact blink rate and duty cycle. The last fifty teach sensors: powering a module, reading digital and analog sensors, active-LOW outputs, switching loads with transistors, combining sensors with logic, the RGB LED, and finished projects such as a smart night lamp, a parking sensor and a home security alarm. Most levels set goals that must hold for a few seconds (an LED between 12 and 18 mA, a capacitor charged above 8 V). Logic and sensor levels are checked with a truth table: press **Test gate** (or **Test circuit**) and every input combination, or every sensor state, is tried in turn. Timing levels press buttons on a timeline and measure how long and how fast the outputs blink.
 
-Levels open in order, so nobody can skip ahead. You can replay any level you have cleared, keep tinkering after clearing one, and repair burned parts without restarting. After level 100, endless generated levels keep getting tighter. See [docs/MISSIONS.md](docs/MISSIONS.md) for the full list.
+Levels open in order, so nobody can skip ahead. You can replay any level you have cleared, keep tinkering after clearing one, and repair burned parts without restarting. After level 150, endless generated levels keep getting tighter. See [docs/MISSIONS.md](docs/MISSIONS.md) for the full list.
 
 ### Maker IDE
 
@@ -30,9 +32,9 @@ A microcontroller bench with a code editor, a serial monitor and a wiring bench.
 
 - **Boards:** ESP32 DevKit V1 (30 pin), ESP32-C3 SuperMini, ESP32-S3 SuperMini, Arduino Uno R3, Arduino Mega 2560 and Raspberry Pi Pico.
 - **Modules:** PIR motion sensor (HC-SR501), ultrasonic sensor (HC-SR04), soil moisture sensor, light sensor (LDR), IR obstacle sensor (FC-51), MQ-2 gas sensor, TTP223 touch sensor, DHT11 temperature and humidity sensor, SSD1306 OLED display, LED with resistor, RGB LED, 7-segment display, SG90 servo, relay module, and a lamp with its own 12 V battery.
-- **Components:** resistor, LED, 4-leg RGB LED (common cathode), diode, capacitor, NPN transistor, push button, slide switch, potentiometer and buzzer. These are solved electrically, so a missing resistor really does burn an LED or damage a pin.
+- **Components:** resistor, LED, 4-leg RGB LED (common cathode), diode, capacitor, NPN transistor, push button, slide switch, potentiometer, buzzer, photoresistor, thermistor, multimeter, 555 timer and the 74HC00, 02, 04, 08, 32 and 86 logic chips. These are solved electrically (the chips share the Simulator's models), so a missing resistor really does burn an LED or damage a pin.
 - **Code:** write an Arduino-style sketch (`setup()` and `loop()`, `pinMode`, `digitalWrite`, `analogRead`, `Serial`, the SSD1306, Servo and DHT libraries) and press **Upload & run**. The editor colours each kind of code element, and a checker points to the exact line of a mistake in plain words, such as "Line 12: missing ; at the end of the line."
-- **Wiring:** drag from pin to pin. Wires route themselves with straight lines and right-angle turns and never run on top of each other.
+- **Wiring:** drag from pin to pin. Wires route themselves with straight lines and right-angle turns and never run on top of each other. Where two wires cross, a hop shows they are not connected.
 - **Examples:** every example sketch sets up the circuit it needs on the bench, wired to the pins the code uses.
 - **Lessons:** nine "what goes wrong when…" lessons load a mistake, show what happens and why, and apply the fix.
 - **Save file:** saves the circuit and the code together in one `.cbench` file, so students can hand in work or carry it home.
@@ -40,6 +42,8 @@ A microcontroller bench with a code editor, a serial monitor and a wiring bench.
 ## Using parts on the bench
 
 Select a part first, then use it:
+
+- press **R** (or the **Rotate** button) to turn any part a quarter turn, in the Simulator and the Maker IDE. In the Maker IDE its wires follow it and the part settles where its wires route most cleanly; in the Simulator wires join at grid points, so re-wire the turned part
 
 - click a selected switch or slide switch to flip it
 - hold a selected push button to press it
@@ -92,5 +96,5 @@ In the Maker IDE, the sketch is translated from Arduino C++ into JavaScript in t
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code is organised, how each part works, and how to add parts, boards, levels and examples
-- [docs/MISSIONS.md](docs/MISSIONS.md): all 100 levels, what each one teaches and how levels are checked
+- [docs/MISSIONS.md](docs/MISSIONS.md): all 150 levels, what each one teaches and how levels are checked
 - [docs/BUILDING.md](docs/BUILDING.md): building the website, the Windows EXE and the Android APK, and hosting on GitHub Pages

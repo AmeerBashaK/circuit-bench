@@ -9,7 +9,7 @@ const LOCK = true;
 const alive = (b, type) => b.els.filter((e) => e.type === type && !e.failed);
 const leds = (b) => alive(b, 'led');
 const lit = (e, min = 0.003) => e.I > min;
-const partCount = (b) => b.els.filter((e) => e.type !== 'wire' && !e.locked).length;
+const partCount = (b) => b.els.filter((e) => e.type !== 'wire' && e.type !== 'meter' && !e.locked).length; // the multimeter is a tool, not a part
 const maxStress = (b) => Math.max(0, ...b.els.filter((e) => !e.failed && e.type !== 'dc' && e.type !== 'ac').map((e) => e.stress || 0));
 const inWindow = (e, lo, hi) => e.I >= lo && e.I <= hi;
 const mA = (x) => x / 1000;
@@ -620,7 +620,287 @@ const LOGIC = [
     }, 68),
 ];
 
-// ---------- Sensor chapters (levels 51–100) ----------
+// ---------- Logic chips and the 555 (levels 51–75) ----------
+// Same 5 V bench as the logic chapter (switches A, B, C with pull-downs; output meters). Chips sit with pin 1 at
+// (cx, 4): pins 1–7 along y = 4, pins 14–8 along y = 0. Their power is pre-wired unless the level is about power.
+const CHIP_TOOLS = ['wire', 'resistor', 'led', 'diode', 'capacitor', 'bjt', 'buzzer'];
+const CX = [4, 14, 24];
+/** Grid point of a chip pin. */
+const cp = (type, cx, name) => { const q = BLOCKS[type].pins.find(([n]) => n === name); return P(cx + q[1], 4 + q[2]); };
+function placeChip(add, type, cx, name, powered = true) {
+  add(type, P(cx, 4), 0, {}, LOCK, name);
+  if (!powered) return;
+  add('wire', cp(type, cx, 'VCC'), P(cp(type, cx, 'VCC').x, -6), {}, LOCK); add('wire', cp(type, cx, 'GND'), P(cp(type, cx, 'GND').x, 6), {}, LOCK);
+  if (type === 'ic555' && powered !== 'noreset') { add('wire', cp(type, cx, 'RESET'), P(cx + 4, 4), {}, LOCK); add('wire', P(cx + 4, 4), P(cx + 4, -6), {}, LOCK); } // RESET tied high
+}
+const blinkGoal = (name, lo, hi, win = 6) => ({ text: `${name} blinks at ${lo} to ${hi} Hz`, test: (b) => { const s = b.blinkStats(name, win); return s.count >= 2 && s.freq >= lo && s.freq <= hi; } });
+const dutyGoal = (name, lo, hi, win = 6) => ({ text: `${name} is on ${Math.round(lo * 100)}–${Math.round(hi * 100)}% of the time`, test: (b) => { const s = b.blinkStats(name, win); return s.count >= 2 && s.duty >= lo && s.duty <= hi; } });
+
+/** A truth-tested chip level on the switch bench. chips: [[type, name, powered?]]; outputs: [[name, x]] meters, or LED fixtures. */
+const chipLevel = (title, brief, hint, cfg, truth, solution) => ({
+  title, brief, hint, allowed: cfg.allowed || ['wire', 'resistor', 'led'], hold: 0, goals: [],
+  logic: { inputs: cfg.inputs, outputs: cfg.outputs.map(([n]) => n), truth, need: {}, direct: true },
+  setup: (add) => {
+    logicBench(add, cfg.inputs, cfg.outputs.filter(([, x, k]) => !k), cfg.width || 34);
+    (cfg.chips || []).forEach(([type, name, powered], i) => placeChip(add, type, CX[i], name, powered === false ? false : powered || true));
+    for (const [n, x, k] of cfg.outputs) if (k) placeFixture(add, { kind: k, name: n, x });
+  },
+  solution,
+});
+/** A timing level: a script of steps checked by the test button (on a plain 5 V bench). */
+const timingLevel = (title, brief, hint, cfg, sequence, solution) => ({
+  title, brief, hint, allowed: cfg.allowed || CHIP_TOOLS, hold: 0, goals: [],
+  logic: { inputs: cfg.inputs.map((i) => i.name), outputs: [], sequence, need: cfg.need || {}, direct: true },
+  setup: (add) => { sensorBench(add, { ...cfg, inputs: [] }); for (const i of cfg.inputs) placeTimingInput(add, i); (cfg.chips || []).forEach(([type, name, powered], i) => placeChip(add, type, CX[i], name, powered === false ? false : powered || true)); for (const f of cfg.fixtures || []) placeFixture(add, f); },
+  solution,
+});
+/** A live-goal level on a plain 5 V bench (used for oscillators: blink rate, duty cycle). */
+const oscLevel = (title, brief, hint, cfg, goals, solution) => ({
+  title, brief, hint, allowed: cfg.allowed || CHIP_TOOLS, hold: cfg.hold || 4, goals: [...goals, noOverload],
+  setup: (add) => { sensorBench(add, { ...cfg, inputs: [] }); (cfg.chips || []).forEach(([type, name, powered], i) => placeChip(add, type, CX[i], name, powered === false ? false : powered || true)); for (const f of cfg.fixtures || []) placeFixture(add, f); },
+  solution, act: async (b, step) => { await step(cfg.warm || 6); },
+});
+function placeTimingInput(add, i) {
+  if (i.type === 'button') add('button', P(i.x, -6), P(i.x, -2), {}, LOCK, i.name);
+  else if (i.type === 'buttonLow') add('button', P(i.x, 2), P(i.x, 6), {}, LOCK, i.name); // pulls its free leg (x, 2) to ground
+  else if (i.type === 'switch') add('switch', P(i.x, -6), P(i.x, -2), { closed: false }, LOCK, i.name);
+  else if (i.type === 'pot') add('pot', P(i.x, -2), 0, { R: 10000 }, LOCK, i.name);
+  else if (i.type === 'cap') add('capacitor', P(i.x, -2), P(i.x, 6), { C: i.C || 100, Vmax: 16 }, LOCK, i.name);
+}
+
+const IN_A = P(-10, -2), IN_B = P(-6, -2), IN_C = P(-2, -2);
+/** Hidden-solution wire with a bend off the grid: it can never pass exactly over another part's pin. */
+let bendN = 0;
+const link = (add, a, b) => { const k = (bendN++ % 7) * 0.11 + 0.23, m = P((a.x + b.x) / 2 + k, (a.y + b.y) / 2 + 0.37 - k / 3); wire(add, a, m); wire(add, m, b); };
+const toY = (add, from, x) => link(add, from, P(x, -2));
+/** Wire two inputs into one gate of a chip at CX[k] and return that gate's output pin. */
+const gateOf = (add, type, k, g, a, b) => { const c = CX[k]; link(add, a, cp(type, c, `${g}A`)); if (b) link(add, b, cp(type, c, `${g}B`)); return cp(type, c, `${g}Y`); };
+
+const CHIPS = [
+  { title: 'Power the chip', brief: 'U1 is a 74HC08 logic chip. Give it power: 5 V on VCC (pin 14) and ground on GND (pin 7).', hint: 'Pin 1 is next to the notch. Pins count up along the bottom row, then back along the top: pin 14 sits above pin 1, pin 7 is the bottom-right corner.',
+    allowed: ['wire'], hold: 1.5, setup: (add) => { logicBench(add, [], [], 34); placeChip(add, 'ic7408', CX[0], 'U1', false); },
+    goals: [{ text: 'U1 has power', test: (b) => !!b.byName('U1')?.powered }, noOverload],
+    solution: (add) => { wire(add, cp('ic7408', 4, 'VCC'), P(4, -6)); wire(add, cp('ic7408', 4, 'GND'), P(10, 6)); } },
+  chipLevel('An AND chip', 'Use one gate of the 74HC08 (four AND gates in one chip) so Y is A AND B.', 'Gate 1 uses pins 1 (1A), 2 (1B) and 3 (1Y). Wire A and B to the inputs and 1Y to Y.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7408', 'U1']] }, ([a, b]) => [a && b], (add) => toY(add, gateOf(add, 'ic7408', 0, 1, IN_A, IN_B), 30)),
+  chipLevel('An OR chip', 'Same pins, different chip: the 74HC32 has four OR gates. Make Y = A OR B.', 'The 74HC32 uses exactly the same pin layout as the 74HC08.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7432', 'U1']] }, ([a, b]) => [a || b], (add) => toY(add, gateOf(add, 'ic7432', 0, 1, IN_A, IN_B), 30)),
+  chipLevel('A NOT chip', 'The 74HC04 has six inverters. Make Y the opposite of A.', 'Each inverter has one input and one output: 1A is pin 1, 1Y is pin 2.',
+    { inputs: ['A'], outputs: [['Y', 30]], chips: [['ic7404', 'U1']] }, ([a]) => [!a], (add) => toY(add, gateOf(add, 'ic7404', 0, 1, IN_A), 30)),
+  chipLevel('A NAND chip', 'The 74HC00 has four NAND gates. Make Y = A NAND B.', 'Same layout as the AND chip: 1A, 1B in, 1Y out.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7400', 'U1']] }, ([a, b]) => [!(a && b)], (add) => toY(add, gateOf(add, 'ic7400', 0, 1, IN_A, IN_B), 30)),
+  chipLevel('Read the datasheet', 'The 74HC02 NOR chip has a different pin layout. Make Y = A NOR B.', 'On the 74HC02 the output comes first: pin 1 is 1Y, pins 2 and 3 are 1A and 1B. Always check the pin layout.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7402', 'U1']] }, ([a, b]) => [!(a || b)], (add) => toY(add, gateOf(add, 'ic7402', 0, 1, IN_A, IN_B), 30)),
+  chipLevel('An XOR chip', 'The 74HC86 has four XOR gates. Make Y = A XOR B: high when exactly one input is on.', 'Same layout as the AND chip. Compare how much simpler this is than the transistor XOR.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7486', 'U1']] }, ([a, b]) => [a !== b], (add) => toY(add, gateOf(add, 'ic7486', 0, 1, IN_A, IN_B), 30)),
+  chipLevel('A chip lights an LED', 'Light L1 when A AND B are both on, straight from the chip\'s output.', 'A chip output can supply about 20 mA. Put a resistor in series with the LED, then the LED\'s other leg to ground.',
+    { inputs: AB, outputs: [['L1', 30, 'led']], chips: [['ic7408', 'U1']] }, ([a, b]) => [a && b],
+    (add) => { const y = gateOf(add, 'ic7408', 0, 1, IN_A, IN_B); R(add, y, P(30, 0), 330); wire(add, P(30, 4), P(30, 6)); }),
+  chipLevel('Three-input AND', 'Make Y high only when A, B and C are all on, using two gates of one 74HC08.', 'AND the first two inputs, then AND that result with the third: (A AND B) AND C.',
+    { inputs: ABC, outputs: [['Y', 30]], chips: [['ic7408', 'U1']] }, ([a, b, c]) => [a && b && c],
+    (add) => { const ab = gateOf(add, 'ic7408', 0, 1, IN_A, IN_B); toY(add, gateOf(add, 'ic7408', 0, 2, ab, IN_C), 30); }),
+  chipLevel('Three-input OR', 'Make Y high when any of A, B or C is on, using one 74HC32.', '(A OR B) OR C: two gates of the chip.',
+    { inputs: ABC, outputs: [['Y', 30]], chips: [['ic7432', 'U1']] }, ([a, b, c]) => [a || b || c],
+    (add) => { const ab = gateOf(add, 'ic7432', 0, 1, IN_A, IN_B); toY(add, gateOf(add, 'ic7432', 0, 2, ab, IN_C), 30); }),
+  chipLevel('NAND as NOT', 'You only have a 74HC00. Make Y the opposite of A.', 'Tie both inputs of one NAND gate together. "A NAND A" is "NOT A".',
+    { inputs: ['A'], outputs: [['Y', 30]], chips: [['ic7400', 'U1']], allowed: ['wire'] }, ([a]) => [!a],
+    (add) => { const y = gateOf(add, 'ic7400', 0, 1, IN_A, IN_A); toY(add, y, 30); }),
+  chipLevel('AND from NANDs', 'Make Y = A AND B with only the 74HC00.', 'A NAND, then a second NAND wired as NOT.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7400', 'U1']], allowed: ['wire'] }, ([a, b]) => [a && b],
+    (add) => { const n = gateOf(add, 'ic7400', 0, 1, IN_A, IN_B); toY(add, gateOf(add, 'ic7400', 0, 2, n, n), 30); }),
+  chipLevel('OR from NANDs', 'Make Y = A OR B with only the 74HC00.', 'Invert each input with a NAND-as-NOT, then NAND the two results. (NOT A) NAND (NOT B) is A OR B.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7400', 'U1']], allowed: ['wire'] }, ([a, b]) => [a || b],
+    (add) => { const na = gateOf(add, 'ic7400', 0, 1, IN_A, IN_A), nb = gateOf(add, 'ic7400', 0, 2, IN_B, IN_B); toY(add, gateOf(add, 'ic7400', 0, 3, na, nb), 30); }),
+  chipLevel('NOR from NANDs', 'Make Y = A NOR B with only the 74HC00.', 'Build OR from three NANDs, then use the fourth gate as NOT.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7400', 'U1']], allowed: ['wire'] }, ([a, b]) => [!(a || b)],
+    (add) => { const na = gateOf(add, 'ic7400', 0, 1, IN_A, IN_A), nb = gateOf(add, 'ic7400', 0, 2, IN_B, IN_B), o = gateOf(add, 'ic7400', 0, 3, na, nb); toY(add, gateOf(add, 'ic7400', 0, 4, o, o), 30); }),
+  chipLevel('XOR from NANDs', 'Make Y = A XOR B with only the four NAND gates of one 74HC00.', 'The classic: N1 = A NAND B. Then N2 = A NAND N1, N3 = B NAND N1, and Y = N2 NAND N3.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7400', 'U1']], allowed: ['wire'] }, ([a, b]) => [a !== b],
+    (add) => { const n1 = gateOf(add, 'ic7400', 0, 1, IN_A, IN_B), n2 = gateOf(add, 'ic7400', 0, 2, IN_A, n1), n3 = gateOf(add, 'ic7400', 0, 3, IN_B, n1); toY(add, gateOf(add, 'ic7400', 0, 4, n2, n3), 30); }),
+  chipLevel('Half adder on chips', 'S = A XOR B (74HC86), C = A AND B (74HC08). 1 + 1 = binary 10.', 'One gate from each chip, both fed from A and B.',
+    { inputs: AB, outputs: [['S', 30], ['C', 33]], chips: [['ic7486', 'U1'], ['ic7408', 'U2']] }, ([a, b]) => [a !== b, a && b],
+    (add) => { toY(add, gateOf(add, 'ic7486', 0, 1, IN_A, IN_B), 30); toY(add, gateOf(add, 'ic7408', 1, 1, IN_A, IN_B), 33); }),
+  chipLevel('Full adder on chips', 'Add A + B + carry-in C. S = A XOR B XOR C; K (carry out) = (A AND B) OR (C AND (A XOR B)).', 'Two XORs make the sum. Two ANDs and one OR make the carry.',
+    { inputs: ABC, outputs: [['S', 32], ['K', 34]], chips: [['ic7486', 'U1'], ['ic7408', 'U2'], ['ic7432', 'U3']], width: 36 }, ([a, b, c]) => [(a + b + c) % 2 === 1, a + b + c >= 2],
+    (add) => {
+      const x1 = gateOf(add, 'ic7486', 0, 1, IN_A, IN_B); toY(add, gateOf(add, 'ic7486', 0, 2, x1, IN_C), 32);
+      const a1 = gateOf(add, 'ic7408', 1, 1, IN_A, IN_B), a2 = gateOf(add, 'ic7408', 1, 2, IN_C, x1);
+      toY(add, gateOf(add, 'ic7432', 2, 1, a1, a2), 34);
+    }),
+  chipLevel('Majority on chips', 'Y is high when at least two of A, B and C are on.', '(A AND B) OR (B AND C) OR (A AND C): three ANDs, two ORs.',
+    { inputs: ABC, outputs: [['Y', 30]], chips: [['ic7408', 'U1'], ['ic7432', 'U2']] }, ([a, b, c]) => [a + b + c >= 2],
+    (add) => {
+      const p1 = gateOf(add, 'ic7408', 0, 1, IN_A, IN_B), p2 = gateOf(add, 'ic7408', 0, 2, IN_B, IN_C), p3 = gateOf(add, 'ic7408', 0, 3, IN_A, IN_C);
+      toY(add, gateOf(add, 'ic7432', 1, 2, gateOf(add, 'ic7432', 1, 1, p1, p2), p3), 30);
+    }),
+  chipLevel('Selector on chips', 'C picks the input: C off, Y copies A; C on, Y copies B.', '(A AND NOT C) OR (B AND C): one inverter, two ANDs, one OR.',
+    { inputs: ABC, outputs: [['Y', 34]], chips: [['ic7404', 'U1'], ['ic7408', 'U2'], ['ic7432', 'U3']], width: 36 }, ([a, b, c]) => [c ? b : a],
+    (add) => {
+      const nc = gateOf(add, 'ic7404', 0, 1, IN_C);
+      const p1 = gateOf(add, 'ic7408', 1, 1, IN_A, nc), p2 = gateOf(add, 'ic7408', 1, 2, IN_B, IN_C);
+      toY(add, gateOf(add, 'ic7432', 2, 1, p1, p2), 34);
+    }),
+  chipLevel('Equal?', 'Y is high when A and B match (both off or both on).', 'That is XNOR: an XOR followed by a NOT.',
+    { inputs: AB, outputs: [['Y', 30]], chips: [['ic7486', 'U1'], ['ic7404', 'U2']] }, ([a, b]) => [a === b],
+    (add) => toY(add, gateOf(add, 'ic7404', 1, 1, gateOf(add, 'ic7486', 0, 1, IN_A, IN_B)), 30)),
+  { title: 'Meet the 555', brief: 'U1 is a 555 timer chip. Power it (pin 8 VCC to 5 V, pin 1 GND to ground) and tie RESET (pin 4) to 5 V.', hint: 'On the 555, pin 8 is above pin 1. RESET LOW stops the chip, so it must be held HIGH.',
+    allowed: ['wire'], hold: 1.5, setup: (add) => { logicBench(add, [], [], 34); placeChip(add, 'ic555', CX[0], 'U1', false); },
+    goals: [{ text: 'U1 has power', test: (b) => !!b.byName('U1')?.powered }, { text: 'RESET is held HIGH', test: (b) => { const e = b.byName('U1'); return !!e?.n && b.voltageAt('U1', 3) - b.voltageAt('U1', 0) > 4; } }, noOverload],
+    solution: (add) => { wire(add, cp('ic555', 4, 'VCC'), P(4, -6)); wire(add, cp('ic555', 4, 'GND'), P(4, 6)); wire(add, cp('ic555', 4, 'RESET'), P(8, 4)); wire(add, P(8, 4), P(8, -6)); } },
+  chipLevel('The 555 as a switch', 'Use the 555 as an inverter: Y high when A is off, low when A is on.', 'Join TRIG (pin 2) and THR (pin 6) and feed them from A. Above 2/3 of the supply the output goes LOW; below 1/3 it goes HIGH. OUT is pin 3.',
+    { inputs: ['A'], outputs: [['Y', 30]], chips: [['ic555', 'U1']] }, ([a]) => [!a],
+    (add) => { wire(add, IN_A, cp('ic555', 4, 'TRIG')); wire(add, cp('ic555', 4, 'TRIG'), cp('ic555', 4, 'THR')); toY(add, cp('ic555', 4, 'OUT'), 30); }),
+  timingLevel('One-shot timer', 'Press PB1 briefly: L1 must light for about 2 seconds, then go out on its own.',
+    'This is a monostable. Pull TRIG up to 5 V with 10 kΩ and wire it to the free leg of PB1, so a press pulls it to ground. Join THR and DIS, with 22 kΩ to 5 V and 100 µF to ground (about 1.1 × R × C = 2.4 s). LED with a resistor on OUT.',
+    { inputs: [{ type: 'buttonLow', name: 'PB1', x: -10 }], chips: [['ic555', 'U1']], fixtures: [{ kind: 'led', name: 'L1', x: 20 }] },
+    [{ label: 'Before the press', wait: 1, expect: [{ name: 'L1', on: false }] }, { set: { PB1: true }, wait: 0.2 }, { set: { PB1: false }, wait: 0.8, label: '1 s after the press', expect: [{ name: 'L1', on: true }] }, { wait: 3, label: '4 s after the press', expect: [{ name: 'L1', on: false }] }],
+    (add) => oneShot(add, 22000)),
+  timingLevel('Longer pulse', 'Same one-shot, but L1 must stay lit at 3 s and be out by 7 s.',
+    'The pulse lasts about 1.1 × R × C. Make R bigger (47 kΩ with 100 µF gives about 5 s).',
+    { inputs: [{ type: 'buttonLow', name: 'PB1', x: -10 }], chips: [['ic555', 'U1']], fixtures: [{ kind: 'led', name: 'L1', x: 20 }] },
+    [{ label: 'Before the press', wait: 1, expect: [{ name: 'L1', on: false }] }, { set: { PB1: true }, wait: 0.2 }, { set: { PB1: false }, wait: 3, label: '3 s after the press', expect: [{ name: 'L1', on: true }] }, { wait: 4, label: '7 s after the press', expect: [{ name: 'L1', on: false }] }],
+    (add) => oneShot(add, 47000)),
+  timingLevel('Stop it early', 'One-shot again, plus a stop button: PB2 must end the pulse straight away.',
+    'Instead of tying RESET to 5 V, pull it up with 10 kΩ and let PB2 pull it to ground. RESET LOW forces the output LOW.',
+    { inputs: [{ type: 'buttonLow', name: 'PB1', x: -10 }, { type: 'buttonLow', name: 'PB2', x: -6 }], chips: [['ic555', 'U1', false]], fixtures: [{ kind: 'led', name: 'L1', x: 20 }] },
+    [{ set: { PB1: true }, wait: 0.2 }, { set: { PB1: false }, wait: 0.8, label: '1 s after start', expect: [{ name: 'L1', on: true }] }, { set: { PB2: true }, wait: 0.3 }, { set: { PB2: false }, wait: 0.5, label: 'After pressing stop', expect: [{ name: 'L1', on: false }] }],
+    (add) => { wire(add, cp('ic555', 4, 'VCC'), P(4, -6)); wire(add, cp('ic555', 4, 'GND'), P(4, 6)); oneShot(add, 47000);
+      R(add, cp('ic555', 4, 'RESET'), P(8, -6), 10000); wire(add, P(-6, 2), cp('ic555', 4, 'RESET')); }),
+];
+/**
+ * Monostable 555 at CX[0]. TRIG is pulled up by 10 kΩ and pulled to ground by PB1 (its free leg at (−10, 2)).
+ * DIS and THR are joined and timed by R from 5 V and 100 µF to ground; OUT lights L1 (at x = 20) through 330 Ω.
+ */
+function oneShot(add, ohms) {
+  R(add, cp('ic555', 4, 'TRIG'), P(3, -6), 10000); wire(add, cp('ic555', 4, 'TRIG'), P(-10, 2));
+  wire(add, cp('ic555', 4, 'DIS'), cp('ic555', 4, 'THR')); R(add, P(6, -6), cp('ic555', 4, 'THR'), ohms);
+  add('capacitor', cp('ic555', 4, 'THR'), P(9, 6), { C: 100, Vmax: 16 });
+  R(add, cp('ic555', 4, 'OUT'), P(20, 0), 330); wire(add, P(20, 4), P(20, 6));
+}
+
+// ---------- Astable multivibrators (levels 76–100) ----------
+// First how a capacitor times things, then the classic two-transistor astable, then the 555 astable.
+const SW1 = { type: 'switch', name: 'S1', x: -10 };
+const capIn = (name, x, C) => ({ type: 'cap', name, x, C });
+const fx = (name, x, kind = 'led', color) => ({ kind, name, x, color });
+
+/** Two-transistor astable. Q1 base (0,0), Q2 base (8,0); timing caps cross from each collector to the other base. */
+function astable(add, { ca = 10, cb = 10, rb = 47000, rc = 470, l2 = 'led' } = {}) {
+  npn(add, P(0, 0)); npn(add, P(8, 0)); wire(add, P(2, 2), P(2, 6)); wire(add, P(10, 2), P(10, 6));
+  R(add, P(0, -6), P(0, 0), rb); R(add, P(8, -6), P(8, 0), rb);
+  add('capacitor', P(2, -2), P(8, 0), { C: ca, Vmax: 16 }); add('capacitor', P(10, -2), P(0, 0), { C: cb, Vmax: 16 });
+  R(add, P(16, -6), P(16, 0), rc); wire(add, P(16, 4), P(2, -2)); // L1 on Q1's collector
+  if (l2 === 'led') { R(add, P(20, -6), P(20, 0), rc); wire(add, P(20, 4), P(10, -2)); } // L2 on Q2's collector
+  else if (l2 === 'buzzer') { wire(add, P(20, -6), P(20, 0)); wire(add, P(20, 4), P(10, -2)); }
+  else R(add, P(10, -2), P(11, -6), rc * 2); // a plain load in place of L2
+}
+/** 555 astable at CX[0]: R1 from 5 V to DIS, R2 from DIS to THR (THR joined to TRIG), C from TRIG to ground. */
+function a555(add, { r1 = 1000, r2 = 10000, c = 100, diode = false, out = 'L1', x = 16 } = {}) {
+  R(add, P(5, -6), cp('ic555', 4, 'DIS'), r1); R(add, cp('ic555', 4, 'DIS'), cp('ic555', 4, 'THR'), r2);
+  if (diode) add('diode', cp('ic555', 4, 'DIS'), cp('ic555', 4, 'THR'), {}); // charging skips R2: short on-time
+  wire(add, cp('ic555', 4, 'THR'), cp('ic555', 4, 'TRIG')); add('capacitor', cp('ic555', 4, 'TRIG'), P(5, 6), { C: c, Vmax: 16 });
+  if (out === 'L1') { R(add, cp('ic555', 4, 'OUT'), P(x, 0), 330); wire(add, P(x, 4), P(x, 6)); }
+  else if (out === 'BZ') { wire(add, cp('ic555', 4, 'OUT'), P(x, 0)); wire(add, P(x, 4), P(x, 6)); }
+}
+const TWO_LEDS = [fx('L1', 16), fx('L2', 20, 'led', 'green')];
+const CHIP555 = [['ic555', 'U1']];
+
+const ASTABLE = [
+  timingLevel('Charging up', 'Capacitors charge gradually. With S1 closed, C1 must reach about 63% of 5 V (2.8 to 3.5 V) after 1 second.',
+    'Put a resistor between S1 and C1. After R × C seconds (one "time constant") a capacitor reaches 63%. C1 is 100 µF, so R × 100 µF = 1 s gives R.',
+    { inputs: [SW1, capIn('C1', 6, 100)], allowed: ['wire', 'resistor'] },
+    [{ label: 'Switch open', wait: 0.5, expect: [{ name: 'C1', min: 0, max: 0.3 }] }, { set: { S1: true }, wait: 1, label: '1 s after closing', expect: [{ name: 'C1', min: 2.8, max: 3.5 }] }],
+    (add) => R(add, P(-10, -2), P(6, -2), 10000)),
+  timingLevel('Twice as fast', 'Same idea: C1 must reach 2.8 to 3.5 V just 0.5 s after S1 closes.',
+    'Halve the time constant: about half the resistance.',
+    { inputs: [SW1, capIn('C1', 6, 100)], allowed: ['wire', 'resistor'] },
+    [{ label: 'Switch open', wait: 0.5, expect: [{ name: 'C1', min: 0, max: 0.3 }] }, { set: { S1: true }, wait: 0.5, label: '0.5 s after closing', expect: [{ name: 'C1', min: 2.8, max: 3.5 }] }],
+    (add) => R(add, P(-10, -2), P(6, -2), 4700)),
+  timingLevel('It remembers', 'Charge C1, then open S1. C1 must still hold more than 4 V two seconds later.',
+    'Charge it through a small resistor. With nothing else connected, the charge has nowhere to go.',
+    { inputs: [SW1, capIn('C1', 6, 100)], allowed: ['wire', 'resistor'] },
+    [{ set: { S1: true }, wait: 3, label: 'Charged for 3 s', expect: [{ name: 'C1', min: 4.5, max: 5.1 }] }, { set: { S1: false }, wait: 2, label: 'Open for 2 s', expect: [{ name: 'C1', min: 4, max: 5.1 }] }],
+    (add) => R(add, P(-10, -2), P(6, -2), 1000)),
+  timingLevel('Delay on', 'Close S1 and L1 must come on by itself a moment later: off straight away, on 4 s later.',
+    'S1 charges a capacitor through a resistor; the capacitor feeds a transistor\'s base through another resistor. The transistor waits until the capacitor is charged enough.',
+    { inputs: [SW1], fixtures: [fx('L1', 16)], need: { bjt: [1, 9], capacitor: [1, 9] } },
+    [{ label: 'Before closing', wait: 0.5, expect: [{ name: 'L1', on: false }] }, { set: { S1: true }, wait: 0.05, label: 'Just closed', expect: [{ name: 'L1', on: false }] }, { wait: 4, label: '4 s after closing', expect: [{ name: 'L1', on: true }] }],
+    (add) => { R(add, P(-10, -2), P(-2, -2), 10000); add('capacitor', P(-2, -2), P(-2, 6), { C: 220, Vmax: 16 }); R(add, P(-2, -2), P(2, 0), 10000); npn(add, P(2, 0)); wire(add, P(4, 2), P(4, 6)); R(add, P(16, -6), P(16, 0), 220); wire(add, P(16, 4), P(4, -2)); }),
+  timingLevel('Delay off', 'Press and release PB1: L1 must still be on 1 s later, and off again within 15 s.',
+    'Like level 29: the press charges a capacitor, which keeps the transistor on. Add 10 kΩ from base to ground so it switches off cleanly as the charge runs out.',
+    { inputs: [{ type: 'button', name: 'PB1', x: -10 }], fixtures: [fx('L1', 16)], need: { bjt: [1, 9], capacitor: [1, 9] } },
+    [{ set: { PB1: true }, wait: 0.5 }, { set: { PB1: false }, wait: 1, label: '1 s after release', expect: [{ name: 'L1', on: true }] }, { wait: 14, label: '15 s after release', expect: [{ name: 'L1', on: false }] }],
+    (add) => { R(add, P(-10, -2), P(-6, 0), 100); add('capacitor', P(-6, 0), P(-6, 6), { C: 470, Vmax: 16 }); R(add, P(-6, 0), P(2, 0), 10000); R(add, P(2, 0), P(1, 6), 10000); npn(add, P(2, 0)); wire(add, P(4, 2), P(4, 6)); R(add, P(16, -6), P(16, 0), 220); wire(add, P(16, 4), P(4, -2)); }),
+  oscLevel('The flasher', 'Build an astable multivibrator: two transistors that switch each other on and off forever. L1 and L2 must both blink.',
+    'Each transistor\'s collector feeds the OTHER transistor\'s base through a capacitor (+ toward the collector). Each base gets 47 kΩ from 5 V, each collector an LED and 470 Ω from 5 V. Use 10 µF capacitors.',
+    { fixtures: TWO_LEDS, width: 24 }, [blinkGoal('L1', 0.5, 5), blinkGoal('L2', 0.5, 5)], (add) => astable(add)),
+  oscLevel('Taking turns', 'In an astable the two sides take turns. Make L1 and L2 each spend 30 to 70% of the time on.',
+    'With equal capacitors and resistors, each side is on about half the time.',
+    { fixtures: TWO_LEDS, width: 24 }, [dutyGoal('L1', 0.3, 0.7), dutyGoal('L2', 0.3, 0.7)], (add) => astable(add)),
+  oscLevel('Slow it down', 'Make the flasher blink slowly: 0.3 to 1 times a second.',
+    'The timing comes from the base resistors and the capacitors (about 0.7 × R × C per half). Bigger capacitors mean slower: try 33 µF.',
+    { fixtures: TWO_LEDS, width: 24, warm: 8 }, [blinkGoal('L1', 0.3, 1, 8), blinkGoal('L2', 0.3, 1, 8)], (add) => astable(add, { ca: 33, cb: 33 })),
+  oscLevel('Speed it up', 'Now fast: 3 to 8 blinks a second.',
+    'Smaller capacitors mean a faster flash.',
+    { fixtures: TWO_LEDS, width: 24 }, [blinkGoal('L1', 3, 8), blinkGoal('L2', 3, 8)], (add) => astable(add, { ca: 4.7, cb: 4.7 })),
+  oscLevel('Long and short', 'Make L1 stay on much longer than L2: L1 on 65 to 90% of the time.',
+    'Each half of the cycle is set by one capacitor. Make them different. The capacitor on Q1\'s collector sets how long Q2 stays off, which is how long L1… think it through, or try both ways.',
+    { fixtures: TWO_LEDS, width: 24 }, [blinkGoal('L1', 0.3, 5), dutyGoal('L1', 0.65, 0.9)], (add) => astable(add, { ca: 22, cb: 4.7 })),
+  oscLevel('Astable beeper', 'Swap L2 for a buzzer: BZ must beep 0.5 to 5 times a second.',
+    'The buzzer goes where L2 was, + leg toward 5 V, − leg to Q2\'s collector. No resistor needed: the buzzer limits its own current.',
+    { fixtures: [fx('L1', 16), fx('BZ', 20, 'buzzer')], width: 24 }, [blinkGoal('BZ', 0.5, 5)], (add) => astable(add, { l2: 'buzzer' })),
+  oscLevel('One light only', 'A flasher with just one LED: L1 blinks 0.5 to 5 times a second.',
+    'The other collector still needs a load so its transistor can switch: a plain resistor (about 1 kΩ) will do.',
+    { fixtures: [fx('L1', 16)], width: 24 }, [blinkGoal('L1', 0.5, 5)], (add) => astable(add, { l2: 'none' })),
+  oscLevel('Flasher on 9 V', 'Run the two-LED flasher from 9 V. Both blink, and nothing runs above its rating.',
+    'More voltage means more LED current: raise the collector resistors (try 1 kΩ). Keep the capacitors\' + legs toward the collectors.',
+    { V: 9, fixtures: TWO_LEDS, width: 24 }, [blinkGoal('L1', 0.3, 5), blinkGoal('L2', 0.3, 5)], (add) => astable(add, { rc: 1000 })),
+  oscLevel('The 555 flasher', 'Now the easy way: a 555 astable. L1 must blink 0.5 to 2 times a second.',
+    'R1 from 5 V to DIS (pin 7), R2 from DIS to THR (pin 6), THR joined to TRIG (pin 2), a capacitor from TRIG to ground. OUT (pin 3) drives the LED. Try 1 kΩ, 10 kΩ and 100 µF.',
+    { chips: CHIP555, fixtures: [fx('L1', 16)], width: 24 }, [blinkGoal('L1', 0.5, 2)], (add) => a555(add)),
+  oscLevel('Exactly once a second', 'Tune the 555 to blink at 0.8 to 1.2 Hz.',
+    'f ≈ 1.44 ÷ ((R1 + 2 × R2) × C). With R1 = 1 kΩ and C = 100 µF, solve for R2.',
+    { chips: CHIP555, fixtures: [fx('L1', 16)], width: 24 }, [blinkGoal('L1', 0.8, 1.2)], (add) => a555(add, { r2: 6800 })),
+  oscLevel('Twice a second', 'Tune it to 1.6 to 2.4 Hz.',
+    'Same formula, smaller R2 (or a smaller capacitor).',
+    { chips: CHIP555, fixtures: [fx('L1', 16)], width: 24 }, [blinkGoal('L1', 1.6, 2.4)], (add) => a555(add, { r2: 3300 })),
+  oscLevel('Very slow', 'A slow beacon: 0.1 to 0.3 blinks a second.',
+    'Raise both resistors (try 10 kΩ and 33 kΩ with 100 µF).',
+    { chips: CHIP555, fixtures: [fx('L1', 16)], width: 24, hold: 6, warm: 16 }, [blinkGoal('L1', 0.1, 0.3, 14)], (add) => a555(add, { r1: 10000, r2: 33000 })),
+  oscLevel('Even blink', 'Make the 555 output spend 45 to 60% of the time on (its duty cycle).',
+    'Duty ≈ (R1 + R2) ÷ (R1 + 2 × R2). Keep R1 small compared with R2.',
+    { chips: CHIP555, fixtures: [fx('L1', 16)], width: 24 }, [blinkGoal('L1', 0.3, 3), dutyGoal('L1', 0.45, 0.6)], (add) => a555(add)),
+  oscLevel('Long flash', 'Make L1 on 75 to 95% of the time.',
+    'Make R1 much bigger than R2: the capacitor charges slowly (on) and discharges fast (off).',
+    { chips: CHIP555, fixtures: [fx('L1', 16)], width: 24, warm: 10 }, [blinkGoal('L1', 0.1, 3, 10), dutyGoal('L1', 0.75, 0.95, 10)], (add) => a555(add, { r1: 33000, r2: 4700 })),
+  oscLevel('Short flash', 'Now the opposite: L1 on only 10 to 40% of the time. A plain 555 astable can\'t go below 50%.',
+    'Add a diode across R2 (anode at DIS, pin 7). Charging then skips R2, so the on-time depends on R1 alone.',
+    { chips: CHIP555, fixtures: [fx('L1', 16)], width: 24 }, [blinkGoal('L1', 0.3, 3), dutyGoal('L1', 0.1, 0.4)], (add) => a555(add, { r1: 2200, diode: true })),
+  oscLevel('Two lights, one output', 'Make L1 and L2 blink in turn from the 555\'s single OUT pin.',
+    'OUT drives L1 to ground when HIGH, and sinks current from 5 V through L2 when LOW. One LED is fed from OUT, the other feeds into it.',
+    { chips: CHIP555, fixtures: TWO_LEDS, width: 24 }, [blinkGoal('L1', 0.3, 3), blinkGoal('L2', 0.3, 3)],
+    (add) => { a555(add); R(add, P(20, -6), P(20, 0), 330); link(add, P(20, 4), cp('ic555', 4, 'OUT')); }),
+  oscLevel('555 beeper', 'A 555 makes BZ beep 0.5 to 3 times a second.',
+    'Wire the buzzer\'s + leg to OUT and its − leg to ground.',
+    { chips: CHIP555, fixtures: [fx('BZ', 16, 'buzzer')], width: 24 }, [blinkGoal('BZ', 0.5, 3)], (add) => a555(add, { out: 'BZ' })),
+  timingLevel('On/off switch', 'Use S1 to start and stop the 555 flasher through its RESET pin.',
+    'RESET (pin 4) LOW stops the chip. Wire it to S1, and add 10 kΩ from RESET to ground so it is LOW while S1 is open.',
+    { inputs: [SW1], chips: [['ic555', 'U1', 'noreset']], fixtures: [fx('L1', 16)] },
+    [{ label: 'S1 open', wait: 3, expect: [{ name: 'L1', freqMin: 0, freqMax: 0, win: 3 }] }, { set: { S1: true }, wait: 5, label: 'S1 closed', expect: [{ name: 'L1', freqMin: 0.3, freqMax: 3, win: 4 }] }],
+    (add) => { a555(add); wire(add, P(-10, -2), P(-10, 0)); wire(add, P(-10, 0), cp('ic555', 4, 'RESET')); R(add, cp('ic555', 4, 'RESET'), P(8, 6), 10000); }),
+  timingLevel('Speed knob', 'Put the knob in charge of the flash rate: fast (3 to 7 Hz) with S1\'s knob up, slow (0.4 to 1 Hz) down.',
+    'Use the potentiometer as a variable resistor in place of R2, with a 1 kΩ in series so it never reaches zero.',
+    { inputs: [{ type: 'pot', name: 'RV1', x: -12 }], chips: CHIP555, fixtures: [fx('L1', 16)] },
+    [{ set: { RV1: true }, wait: 4, label: 'Knob up', expect: [{ name: 'L1', freqMin: 3, freqMax: 7, win: 3 }] }, { set: { RV1: false }, wait: 8, label: 'Knob down', expect: [{ name: 'L1', freqMin: 0.4, freqMax: 1, win: 6 }] }],
+    (add) => { R(add, P(5, -6), cp('ic555', 4, 'DIS'), 1000); wire(add, cp('ic555', 4, 'DIS'), P(-12, -2)); R(add, P(-10, -2), cp('ic555', 4, 'THR'), 1000);
+      wire(add, cp('ic555', 4, 'THR'), cp('ic555', 4, 'TRIG')); add('capacitor', cp('ic555', 4, 'TRIG'), P(5, 6), { C: 100, Vmax: 16 }); R(add, cp('ic555', 4, 'OUT'), P(16, 0), 330); wire(add, P(16, 4), P(16, 6)); }),
+  oscLevel('Police lights', 'A fast two-colour flasher: L1 and L2 alternate 3 to 8 times a second.',
+    'Two lights from one OUT pin, as before, with a faster timing (try 1 kΩ, 2.2 kΩ and 47 µF).',
+    { chips: CHIP555, fixtures: [fx('L1', 16, 'led', 'red'), fx('L2', 20, 'led', 'blue')], width: 24 }, [blinkGoal('L1', 3, 8), blinkGoal('L2', 3, 8)],
+    (add) => { a555(add, { r2: 2200, c: 47 }); R(add, P(20, -6), P(20, 0), 220); link(add, P(20, 4), cp('ic555', 4, 'OUT')); }),
+];
+
+// ---------- Sensor chapters (levels 101–150) ----------
 // Every sensor level gets a 5 V bench like the logic chapter: supply on the left, + rail along the top (y = −6),
 // − rail along the bottom (y = 6). Sensor modules sit with their pins at y = −2; usually their power is already
 // wired and each signal pin has a short stub down to y = 1, which is where the player connects. Output parts
@@ -982,7 +1262,7 @@ const PROJECTS = [
 
 // Chapters, in order. The Missions panel shows where a level sits inside its chapter.
 const CHAPTERS = [['Basics', BASICS], ['Resistors', RESISTORS], ['LEDs', LEDS], ['Diodes & caps', DIODES], ['Transistors', TRANSISTORS], ['Logic', LOGIC],
-  ['Sensor basics', SENSOR_BASICS], ['Analog sensors', ANALOG], ['Sensors + transistors', TRANSISTOR_SENSE], ['Sensor logic', SENSOR_LOGIC], ['RGB LED', RGB_LEVELS], ['Projects', PROJECTS]];
+  ['Logic chips', CHIPS], ['Astable', ASTABLE], ['Sensor basics', SENSOR_BASICS], ['Analog sensors', ANALOG], ['Sensors + transistors', TRANSISTOR_SENSE], ['Sensor logic', SENSOR_LOGIC], ['RGB LED', RGB_LEVELS], ['Projects', PROJECTS]];
 const HAND = [];
 for (const [name, list] of CHAPTERS) list.forEach((m, i) => HAND.push({ ...m, chapter: { name, index: i + 1, count: list.length } }));
 
@@ -1008,6 +1288,7 @@ export function logicRules(bench, m) {
  * settle() waits for the simulation to move on; it is a real-time wait in the app and a frame-stepper in tests.
  */
 export async function truthTest(bench, m, settle, onRow) {
+  if (m.logic.sequence) return sequenceTest(bench, m, settle, onRow);
   const rows = [];
   for (const combo of combos(m.logic.inputs.length)) {
     m.logic.inputs.forEach((n, i) => bench.setInput(n, combo[i]));
@@ -1022,6 +1303,39 @@ export async function truthTest(bench, m, settle, onRow) {
     rows.push(row); onRow?.(row, rows);
   }
   m.logic.inputs.forEach((n) => bench.setInput(n, false));
+  return rows;
+}
+
+/**
+ * Timing levels: run a script of steps (flip an input, wait, check outputs). settle(seconds) waits that much
+ * simulated time. An expectation is { name, on } for an LED or buzzer, { name, min, max } for a voltage, or
+ * { name, freqMin, freqMax, win } for a blink rate measured over the last `win` seconds.
+ */
+async function sequenceTest(bench, m, settle, onRow) {
+  const rows = [];
+  for (const st of m.logic.sequence) {
+    for (const [n, v] of Object.entries(st.set || {})) bench.setInput(n, v);
+    await settle(st.wait ?? 0.5);
+    if (!st.expect) continue;
+    const want = [], got = []; let ok = true;
+    for (const x of st.expect) {
+      if (x.freqMin != null) {
+        const b = bench.blinkStats(x.name, x.win || 4);
+        want.push(x.freqMax === 0 ? 'steady' : `${x.freqMin}–${x.freqMax} Hz`);
+        got.push(b.count < 2 ? 'steady' : `${b.freq.toFixed(2)} Hz`);
+        ok = ok && (x.freqMax === 0 ? b.count < 2 : b.count >= 2 && b.freq >= x.freqMin && b.freq <= x.freqMax);
+      } else if (x.min != null) {
+        const r = bench.readOutput(x.name); want.push(`${x.min}–${x.max} V`); got.push(r.text);
+        ok = ok && r.v >= x.min && r.v <= x.max;
+      } else {
+        const r = bench.readOutput(x.name); want.push(x.on ? 'on' : 'off'); got.push(r.text);
+        ok = ok && (x.on ? r.high : r.low);
+      }
+    }
+    const row = { label: st.label, want, got, ok, combo: [] };
+    rows.push(row); onRow?.(row, rows);
+  }
+  for (const n of m.logic.inputs) bench.setInput(n, false);
   return rows;
 }
 

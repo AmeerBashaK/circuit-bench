@@ -1,3 +1,5 @@
+import { BLOCKS } from '../blocks.js';
+
 // Boards, plug-in parts, the netlist that wires them together, and a starter layout for each board.
 // Geometry is in grid squares; every pin sits on a grid point so jumper wires snap cleanly.
 
@@ -133,7 +135,15 @@ export const PARTS = {
   rgbc: { name: 'RGB LED', model: '4-leg, common cathode', w: 5, h: 3, pins: [pin('R', 1, 0, 'top'), pin('−', 2, 0, 'top'), pin('G', 3, 0, 'top'), pin('B', 4, 0, 'top')], env: {}, props: { Imax: 0.03 } },
   buzzer: { name: 'Buzzer', model: 'Active 5 V', w: 4, h: 4, pins: [pin('+', 1, 0, 'top'), pin('−', 3, 0, 'top')], env: {} },
   rail: { name: 'Power rail', model: '', w: 53, h: 1, rail: true, pins: [], env: {} },
+  photo: { name: 'Photoresistor', model: 'LDR', w: 3, h: 0, axial: true, pins: [pin('1', 0, 0, 'left'), pin('2', 3, 0, 'right')], env: { light: 70 } },
+  ntc: { name: 'Thermistor', model: 'NTC 10 kΩ', w: 3, h: 0, axial: true, pins: [pin('1', 0, 0, 'left'), pin('2', 3, 0, 'right')], env: { temp: 25 } },
+  meter: { name: 'Multimeter', model: 'V / A / Ω', w: 5, h: 3, pins: [pin('+', 1, 0, 'top'), pin('COM', 4, 0, 'top')], env: {}, props: { mode: 'V' } },
 };
+// Chips share the Simulator's models (blocks.js). On the bench pins 1… run along the bottom, the rest along the top.
+for (const k of ['ic555', 'ic7400', 'ic7402', 'ic7404', 'ic7408', 'ic7432', 'ic7486']) {
+  const b = BLOCKS[k], w = Math.max(...b.pins.map((q) => q[1])) + 2;
+  PARTS[k] = { name: b.label, model: k === 'ic555' ? 'DIP-8' : 'DIP-14', chip: true, w, h: 4, pins: b.pins.map(([n, dx, dy]) => pin(n, dx + 1, dy < 0 ? 0 : 4, dy < 0 ? 'top' : 'bottom')), env: {} };
+}
 const RAIL_HOLES = 52;
 export const RAIL_MIN = 4, RAIL_MAX = 160;
 export const RAIL_LENGTHS = [10, 20, 30, 40, 52, 64, 80, 100];
@@ -162,22 +172,27 @@ export function resizeRail(layout, id, holes) {
 export const MODULES = ['pir', 'sonar', 'soil', 'ldr', 'ir', 'gas', 'touch', 'dht', 'oled', 'led', 'rgb', 'seg7', 'servo', 'relay', 'lamp'];
 /** Modules without their own power LED (they have no VCC pin). */
 export const NO_POWER_LED = ['led', 'rgb', 'seg7', 'lamp'];
-export const COMPONENTS = ['resistor', 'ledc', 'rgbc', 'diode', 'cap', 'npn', 'button', 'toggle', 'pot', 'buzzer'];
+export const COMPONENTS = ['resistor', 'ledc', 'rgbc', 'diode', 'cap', 'npn', 'button', 'toggle', 'pot', 'buzzer', 'photo', 'ntc', 'meter', 'ic555', 'ic7400', 'ic7402', 'ic7404', 'ic7408', 'ic7432', 'ic7486'];
 export const RESISTORS = [100, 220, 330, 470, 1000, 2200, 4700, 10000, 47000, 100000];
 export const CAPS = [1, 10, 100, 470, 1000, 2200];
 export const CAP_VOLTS = [2.5, 4, 6.3, 10, 16, 25];
 
 export function def(obj) { return obj.kind === 'board' ? BOARDS[obj.type] : PARTS[obj.type]; }
-const TURN = { left: 'top', right: 'bottom' };
+/** Quarter turns clockwise, 0 to 3. Boards and power rails never turn. */
+export const turns = (obj) => (obj.kind === 'board' || obj.type === 'rail' ? 0 : (((obj.rot | 0) % 4) + 4) % 4);
+export const canRotate = (obj) => !!obj && obj.kind === 'part' && obj.type !== 'rail';
+const CW = { top: 'right', right: 'bottom', bottom: 'left', left: 'top' };
 export function pinsOf(obj) {
-  const d = def(obj), up = d.axial && obj.rot % 2 === 1;
+  const d = def(obj), r = turns(obj), W = d.w, H = d.h;
   return (obj.type === 'rail' ? railPins(railHoles(obj)) : d.pins).map((p) => {
-    const x = up ? 0 : p.x, y = up ? p.x : p.y, side = up ? TURN[p.side] : p.side;
+    let x = p.x, y = p.y, side = p.side;
+    // Each quarter turn moves (x, y) in a W × H box to (H − y, x) in the turned H × W box.
+    for (let i = 0, w = W, h = H; i < r; i++) { [x, y] = [h - y, x]; [w, h] = [h, w]; side = CW[side] || side; }
     return { ...p, side, key: `${obj.id}:${p.name}`, ax: obj.x + x, ay: obj.y + y, obj };
   });
 }
 /** Width and height on the grid, after rotation. */
-export function size(obj) { const d = def(obj); if (obj.type === 'rail') return { w: railHoles(obj) + 1, h: 1 }; return d.axial && obj.rot % 2 === 1 ? { w: d.h, h: d.w } : { w: d.w, h: d.h }; }
+export function size(obj) { const d = def(obj); if (obj.type === 'rail') return { w: railHoles(obj) + 1, h: 1 }; return turns(obj) % 2 ? { w: d.h, h: d.w } : { w: d.w, h: d.h }; }
 export const propsOf = (obj) => ({ ...PARTS[obj.type]?.props, ...obj.props });
 
 /* ---------- netlist ---------- */
@@ -294,7 +309,7 @@ export function sketchPins(layout, nl) {
 }
 
 /** Reference designators (R1, LED2, SW1…) in the order parts sit on the bench. */
-const PREFIX = { resistor: 'R', ledc: 'LED', rgbc: 'RGB', diode: 'D', cap: 'C', npn: 'Q', button: 'SW', toggle: 'S', pot: 'RV', buzzer: 'BZ' };
+const PREFIX = { photo: 'LDR', ntc: 'TH', meter: 'M', ic555: 'U', ic7400: 'U', ic7402: 'U', ic7404: 'U', ic7408: 'U', ic7432: 'U', ic7486: 'U', resistor: 'R', ledc: 'LED', rgbc: 'RGB', diode: 'D', cap: 'C', npn: 'Q', button: 'SW', toggle: 'S', pot: 'RV', buzzer: 'BZ' };
 export function partLabels(layout) {
   const count = {}, out = new Map();
   for (const o of layout.objects) {
