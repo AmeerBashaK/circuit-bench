@@ -5,7 +5,7 @@ import { friendlyError, lintSketch } from './lint.js';
 import { tokenLines } from './highlight.js';
 import { touchUI } from '../platform.js';
 import { SKETCHES, fillSketch } from './examples.js';
-import { BOARDS, BOARD_ITEMS, CAPS, CAP_VOLTS, COMPONENTS, RAIL_LENGTHS, railHoles, resizeRail, MODULES, PARTS, RESISTORS, componentDemo, defaultLayout, fmtR, netlist, newId, partLabels, propsOf, sketchPins } from './boards.js';
+import { BOARDS, BOARD_ITEMS, CAPS, CAP_VOLTS, COMPONENTS, RAIL_LENGTHS, railHoles, resizeRail, MODULES, PARTS, RESISTORS, componentDemo, rgbDemo, defaultLayout, fmtR, netlist, newId, partLabels, propsOf, sketchPins } from './boards.js';
 import { createCircuit } from './circuit.js';
 import { LESSONS, LESSON_ITEMS } from './lessons.js';
 import { LEDC } from '../models.js';
@@ -22,6 +22,7 @@ const USE_HINT = {
   ir: 'Click it to put an object in front', pot: 'Scroll on it to turn the knob', ldr: 'Scroll on it to change the light',
   soil: 'Scroll on it to make the soil wetter or drier', sonar: 'Scroll on it to move the object nearer or further',
   dht: 'Scroll on it to change the temperature (Shift + scroll: humidity)',
+  gas: 'Scroll on it to add or clear gas in the air', touch: 'Hold the mouse on it to touch it',
 };
 const BAUDS = [9600, 57600, 115200].map((b) => ({ value: b, label: `${b} baud` }));
 const SKETCH_ITEMS = Object.entries(SKETCHES).map(([value, s]) => ({ value, label: s.name }));
@@ -137,7 +138,7 @@ export function IDE({ active }) {
       endGesture: () => { hist.current.key = null; },
       onSelect: setSelection,
       onInteract: (...a) => interactRef.current(...a),
-      onPress: (id, down) => setEnv((e) => { const next = { ...e, [id]: { ...e[id], pressed: down } }; refs.current.env = next; return next; }),
+      onPress: (id, down, key = 'pressed') => setEnv((e) => { const next = { ...e, [id]: { ...e[id], [key]: down } }; refs.current.env = next; return next; }),
       live: () => liveState(),
     });
     bench.current = b; requestAnimationFrame(() => b.fit());
@@ -163,7 +164,7 @@ export function IDE({ active }) {
       if (p.obj.type === 'rgb') rgb.set(id, p.powered ? ['R', 'G', 'B'].map((k) => duty(p.io[k])) : [0, 0, 0]);
       if (p.obj.type === 'seg7') seg.set(id, [...'abcdefg'].map((k) => (p.powered ? duty(p.io[k]) : 0)));
     }
-    for (const p of n.parts) if (p.obj.type === 'led') leds.set(p.obj.id, (comp.get(p.obj.id)?.I || 0) > 0.0005);
+    for (const p of n.parts) if (p.obj.type === 'led') leds.set(p.obj.id, (comp.get(p.obj.id)?.Iavg ?? comp.get(p.obj.id)?.I ?? 0) > 0.0005);
     return { pins, oled: oled.current, powered, leds, env: envs, circuit: comp, labels: refs.current.labels, board: circuit.board(), servos, rgb, seg };
   }
 
@@ -256,6 +257,7 @@ export function IDE({ active }) {
     const ex = SKETCHES[key];
     let l = defaultLayout(boardId, ex.parts || []);
     if (ex.demo) l = componentDemo(l);
+    if (ex.rgb) l = rgbDemo(l, ex.rgb);
     stop(); circuit.reset(); setEnv({}); setLesson(null);
     commit(l);
     const filled = fillSketch(ex.code, sketchPins(l, netlist(l)));
@@ -407,6 +409,7 @@ export function IDE({ active }) {
     else if (o.type === 'soil') bump('moisture', 2, 0, 100);
     else if (o.type === 'sonar') bump('distance', 5, 0, 450);
     else if (o.type === 'dht') { if (shift) bump('hum', 1, 20, 90); else bump('temp', 1, 0, 50); }
+    else if (o.type === 'gas') bump('gas', 2, 0, 100);
   };
   const wave = (id) => {
     clearTimeout(timers.current[id]); setPartEnv(id, { motion: true });
@@ -588,6 +591,13 @@ function PartRow({ part, env, pinLabel, selected, label, state, onRepair, setPro
         <Slider label={`Temperature · ${env.temp} °C`} thumbLabel="Temperature" min={0} max={50} value={env.temp} hideScale onValueChange={(v) => set({ temp: v })} />
         <Slider label={`Humidity · ${env.hum}%`} thumbLabel="Humidity" min={20} max={90} value={env.hum} hideScale onValueChange={(v) => set({ hum: v })} />
       </>}
+      {obj.type === 'gas' && <>
+        <Slider label={`Gas or smoke in the air · ${env.gas}%`} thumbLabel="Gas level" min={0} max={100} value={env.gas} hideScale onValueChange={(v) => set({ gas: v })} />
+        <Slider label={`Alarm level (onboard knob) · ${env.threshold}%`} thumbLabel="Alarm level" min={5} max={95} value={env.threshold} hideScale onValueChange={(v) => set({ threshold: v })} />
+        <span className="mh-micro">{env.gas >= env.threshold ? 'ALARM: DO is LOW' : 'Clean: DO is HIGH'} · AO rises with the gas level</span>
+      </>}
+      {obj.type === 'touch' && <Button size="sm" onPointerDown={() => set({ touched: true })} onPointerUp={() => set({ touched: false })} onPointerLeave={() => env.touched && set({ touched: false })}>{env.touched ? 'Touching' : 'Hold to touch'}</Button>}
+      {obj.type === 'rgbc' && <span className="mh-micro">R {mA((s.IchAvg || s.Ich)?.[0] || 0)} · G {mA((s.IchAvg || s.Ich)?.[1] || 0)} · B {mA((s.IchAvg || s.Ich)?.[2] || 0)} · common leg (−) to GND</span>}
       {obj.type === 'relay' && <span className="mh-micro">{s.on ? 'ON: COM joined to NO' : 'OFF: COM joined to NC'}. Drive IN HIGH to switch it.</span>}
       {obj.type === 'lamp' && <span className="mh-micro">{Math.abs(s.I || 0) > 0.05 ? `LIT · ${Math.round(Math.abs(s.I) * 1000)} mA` : 'DARK'} · its own 12 V battery, apart from the board</span>}
       {obj.type === 'ir' && <Switch checked={!!env.obstacle} onCheckedChange={(v) => set({ obstacle: v })}>Object in front</Switch>}

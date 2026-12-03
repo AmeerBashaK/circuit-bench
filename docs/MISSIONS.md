@@ -1,13 +1,13 @@
 # Missions
 
-Missions teach electronics in small steps. Each level adds one new idea to what the previous levels taught, so a student who clears all fifty can build logic gates, and then a full adder, from nothing but resistors, diodes and transistors.
+Missions teach electronics in small steps. Each level adds one new idea to what the previous levels taught, so a student who clears the first fifty can build logic gates, and then a full adder, from nothing but resistors, diodes and transistors. The next fifty teach sensors, ending with real projects.
 
 ## How a level works
 
 Every level places some locked parts on the bench (marked with a ◆), limits which parts can be added, and states a goal.
 
 - **Goal levels** list conditions the live circuit must meet, such as "LED1 between 12 and 18 mA" or "No part above its rating". All of them must stay true together for a few seconds of simulated time. If a part burns out, the level fails; **Repair parts** fixes it without restarting.
-- **Truth-table levels** (the two switch levels and the whole Logic chapter) have input switches and output meters. Press **Test gate** and the game sets every input combination in turn, lets the circuit settle and reads each output. An output counts as HIGH at 3.0 V or more and LOW at 1.5 V or less, so a gate must be clearly one or the other. Some levels also limit which parts may be used (for example "no transistors"), and wiring an output straight to an input is not allowed.
+- **Truth-table levels** (the two switch levels, the Logic chapter and most sensor levels) have input switches and output meters. Press **Test gate** and the game sets every input combination in turn, lets the circuit settle and reads each output. An output counts as HIGH at 3.0 V or more and LOW at 1.5 V or less, so a gate must be clearly one or the other. Some levels also limit which parts may be used (for example "no transistors"), and wiring an output straight to an input is not allowed.
 
 Clearing a level unlocks the next one. Levels cannot be skipped, but any cleared level can be replayed. After a clear, the player can **keep tinkering** with the working circuit or move on. **Restart** can be undone with Ctrl + Z.
 
@@ -97,13 +97,93 @@ All checked with a truth table.
 | 49 | Selector | A 2-to-1 multiplexer |
 | 50 | Full adder | Adding three bits: A + B + carry in |
 
-### After level 50
+### Sensor basics (51 to 58)
+
+| # | Level | What it teaches |
+| --- | --- | --- |
+| 51 | Wake the sensor | A module needs VCC and GND |
+| 52 | Motion light | A PIR's OUT pin can drive an LED |
+| 53 | Touch lamp | A touch sensor works the same way |
+| 54 | Upside down | Active LOW: the IR sensor sinks current when it sees something |
+| 55 | Five volts only | Dropping 9 V to 5 V for a module |
+| 56 | Two sensors, two lights | Two circuits on one supply |
+| 57 | Motion buzzer | Driving an active buzzer |
+| 58 | Gas alarm | The MQ-2's active-LOW digital output |
+
+### Analog sensors (59 to 68)
+
+| # | Level | What it teaches |
+| --- | --- | --- |
+| 59 | Read the knob | A potentiometer is a divider you can turn |
+| 60 | Light meter | An analog output gives a voltage |
+| 61 | Photoresistor divider | Bright light pulls the middle point up |
+| 62 | Dark detector | Flip the divider to sense darkness |
+| 63 | Thirsty plant | The soil sensor reads higher when dry |
+| 64 | Gas level | The MQ-2's analog output |
+| 65 | Dimmer | A potentiometer as a variable resistor |
+| 66 | How far? | Ultrasonic pulse width grows with distance |
+| 67 | Hot or cold | A thermistor divider |
+| 68 | Reading active LOW | Predicting an active-LOW pin |
+
+### Sensors + transistors (69 to 78)
+
+| # | Level | What it teaches |
+| --- | --- | --- |
+| 69 | Night light | A divider into a transistor switch |
+| 70 | Daylight alarm | The same, switching the other way |
+| 71 | Water me | A diode and a base pull-down set a clean switch-on point |
+| 72 | Smoke fan | An analog gas level switching a load |
+| 73 | Heat warning | Choosing the divider resistor |
+| 74 | Frost warning | Sensing cold |
+| 75 | Big load, small sensor | A transistor gives more current than a sensor can |
+| 76 | Light and sound | One switch, two loads |
+| 77 | All quiet | A NOT stage on a sensor |
+| 78 | Path is clear | Flipping an active-LOW signal |
+
+### Sensor logic (79 to 88)
+
+| # | Level | What it teaches |
+| --- | --- | --- |
+| 79 | Either sensor | Diode OR |
+| 80 | Both sensors | Diode AND |
+| 81 | Night watch | Dark AND motion |
+| 82 | Gas or heat | OR of two analog sensors |
+| 83 | Disarm switch | Motion AND NOT touch |
+| 84 | Three zones | Three-way OR with an inverted input |
+| 85 | Doorbell | Two transistor stages |
+| 86 | Two out of three | Majority vote |
+| 87 | Hallway switch | XOR from two touch pads |
+| 88 | All clear | NOR driving an LED |
+
+### RGB LED (89 to 94)
+
+| # | Level | What it teaches |
+| --- | --- | --- |
+| 89 | First colour | The 4-leg RGB LED and its common leg |
+| 90 | White light | One resistor per colour |
+| 91 | Colour switches | Switching colours on and off |
+| 92 | Mix yellow | Mixing light |
+| 93 | Fade the blue | A knob controls brightness |
+| 94 | Sensor colours | Sensors choose the colour |
+
+### Projects (95 to 100)
+
+| # | Level | What it teaches |
+| --- | --- | --- |
+| 95 | Smart night lamp | Dark AND motion through a transistor |
+| 96 | Plant guard | One sensor, a light and a buzzer |
+| 97 | Kitchen safety | One output pin, two indicators |
+| 98 | Parking sensor | Near and far on two lights |
+| 99 | Home security | (Motion OR object) AND dark |
+| 100 | Weather light | Temperature as colour |
+
+### After level 100
 
 Endless "Calibration" levels are generated from the level number: odd supply voltages, narrower current windows and lower stress ceilings each time.
 
 ## Adding a level
 
-Levels live in `src/missions.js`, grouped into the chapter arrays `BASICS`, `RESISTORS`, `LEDS`, `DIODES`, `TRANSISTORS` and `LOGIC`. A goal level looks like this:
+Levels live in `src/missions.js`, grouped into the chapter arrays `BASICS`, `RESISTORS`, `LEDS`, `DIODES`, `TRANSISTORS`, `LOGIC`, `SENSOR_BASICS`, `ANALOG`, `TRANSISTOR_SENSE`, `SENSOR_LOGIC`, `RGB_LEVELS` and `PROJECTS`. Sensor levels use `sensorLevel(...)` (truth-tested, with sensor inputs and LED, buzzer, RGB or meter outputs) or `sensorGoal(...)`. A goal level looks like this:
 
 ```js
 {

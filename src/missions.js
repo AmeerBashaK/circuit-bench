@@ -2,7 +2,7 @@
 // Most levels list goals the live simulation must hold for `hold` simulated seconds.
 // Logic levels (and the two switch levels) are checked with a truth test instead: every input combination in turn.
 // Every hand-made level carries a hidden `solution` (and sometimes an `act`) that the Node test builds to prove it can be won.
-import { fA } from './engine.js';
+import { BLOCKS, INPUT_WORDS, fA } from './engine.js';
 
 const P = (x, y) => ({ x, y });
 const LOCK = true;
@@ -620,8 +620,369 @@ const LOGIC = [
     }, 68),
 ];
 
+// ---------- Sensor chapters (levels 51–100) ----------
+// Every sensor level gets a 5 V bench like the logic chapter: supply on the left, + rail along the top (y = −6),
+// − rail along the bottom (y = 6). Sensor modules sit with their pins at y = −2; usually their power is already
+// wired and each signal pin has a short stub down to y = 1, which is where the player connects. Output parts
+// (LEDs, buzzers, an RGB LED, a meter) are mission parts with free legs, so the player decides how to drive them.
+const SENSOR_TOOLS = ['wire', 'resistor', 'diode', 'bjt', 'led', 'buzzer', 'capacitor'];
+const SIGNAL_PINS = ['OUT', 'SIG', 'DO', 'AO', 'AOUT', 'ECHO'];
+const SX = [-12, -7, -2]; // where the first, second and third sensors sit
+
+/** Point where the player picks up a sensor's signal: the end of its stub (or the middle point of a bare sensor). */
+function sig(type, x, pinName) {
+  if (type === 'photo' || type === 'ntc' || type === 'switch') return P(x, -2);
+  const pins = BLOCKS[type].pins, pn = pinName || pins.find(([n]) => SIGNAL_PINS.includes(n))[0];
+  return P(x + pins.find(([n]) => n === pn)[1], 1);
+}
+function placeInput(add, i) {
+  const { type, name, x } = i;
+  if (type === 'photo' || type === 'ntc') { // bare sensor locked on one side of the middle point (x, −2)
+    if (i.at === 'top') add(type, P(x, -6), P(x, -2), {}, LOCK, name); else add(type, P(x, -2), P(x, 6), {}, LOCK, name);
+    return;
+  }
+  if (type === 'switch') { add('switch', P(x, -6), P(x, -2), { closed: false }, LOCK, name); return; }
+  add(type, P(x, -2), 0, {}, LOCK, name);
+  const pins = BLOCKS[type].pins;
+  if (i.powered !== false && BLOCKS[type].module) {
+    const at = (n) => x + pins.find(([q]) => q === n)[1];
+    add('wire', P(at('VCC'), -2), P(at('VCC'), -6), {}, LOCK); add('wire', P(at('GND'), -2), P(at('GND'), 6), {}, LOCK);
+  }
+  if (i.stubs !== false) for (const [n, dx] of pins) if (SIGNAL_PINS.includes(n)) add('wire', P(x + dx, -2), P(x + dx, 1), {}, LOCK);
+  if (type === 'sonar' && i.trig) add('wire', P(x + 1, -2), P(x + 1, -6), {}, LOCK); // TRIG held high: ranging all the time
+}
+function placeFixture(add, f) {
+  if (f.kind === 'led') add('led', P(f.x, 0), P(f.x, 4), { color: f.color || 'red', Imax: 0.03 }, LOCK, f.name);
+  else if (f.kind === 'buzzer') add('buzzer', P(f.x, 0), P(f.x, 4), {}, LOCK, f.name);
+  else if (f.kind === 'meter') add('resistor', P(f.x, -2), P(f.x, 6), { R: 100000, P: 0.25 }, LOCK, f.name);
+  else if (f.kind === 'rgb') add('rgb', P(f.x, 2), 0, {}, LOCK, f.name);
+}
+function sensorBench(add, cfg) {
+  const w = cfg.width || 24;
+  add('dc', P(-14, -6), P(-14, 6), { V: cfg.V || 5 }, LOCK);
+  add('wire', P(-14, -6), P(w, -6), {}, LOCK); add('wire', P(-14, 6), P(w, 6), {}, LOCK);
+  for (const i of cfg.inputs || []) placeInput(add, i);
+  for (const f of cfg.fixtures || []) placeFixture(add, f);
+}
+const IN = (type, k, extra = {}) => ({ type, name: `S${k + 1}`, x: SX[k], ...extra });
+const LED = (name, x, color) => ({ kind: 'led', name, x, color });
+
+/** A truth-tested sensor level: each sensor is set both ways and every output must follow the truth table. */
+const sensorLevel = (title, brief, hint, cfg, truth, solution) => ({
+  title, brief, hint, allowed: cfg.allowed || SENSOR_TOOLS, hold: 0, goals: [],
+  logic: { inputs: cfg.inputs.map((i) => i.name), outputs: cfg.outputs, truth, need: cfg.need || {}, direct: true, words: cfg.inputs.map((i) => INPUT_WORDS[i.type]) },
+  setup: (add) => sensorBench(add, cfg),
+  solution,
+});
+/** A goal level on the sensor bench (goals checked live, like the early chapters). */
+const sensorGoal = (title, brief, hint, cfg, goals, hold, solution) => ({ title, brief, hint, allowed: cfg.allowed || SENSOR_TOOLS, hold, goals, setup: (add) => sensorBench(add, cfg), solution });
+
+// Solution pieces. An LED fixture at x has its anode at (x, 0) and cathode at (x, 4).
+const ledFrom = (add, from, x, ohms = 220) => { R(add, from, P(x, 0), ohms); wire(add, P(x, 4), P(x, 6)); };            // sourced from a signal
+const ledSink = (add, x, to, ohms = 220) => { R(add, P(x, -6), P(x, 0), ohms); wire(add, P(x, 4), to); };              // + rail → LED → a sinking point
+/** NPN switch: base resistor from `input` to (bx, 0); emitter (bx+2, 2) to the − rail. Returns the collector point (bx+2, −2). */
+const npnSwitch = (add, input, bx, ohms = 10000) => { R(add, input, P(bx, 0), ohms); npn(add, P(bx, 0)); wire(add, P(bx + 2, 2), P(bx + 2, 6)); return P(bx + 2, -2); };
+/** NOT stage with a 1 kΩ pull-up: its collector is high (and can light an LED) when the input is low. */
+const notPull = (add, input, bx, pull = 1000) => { R(add, P(bx + 2, -6), P(bx + 2, -2), pull); return npnSwitch(add, input, bx); };
+const bzFrom = (add, from, x) => { wire(add, from, P(x, 0)); wire(add, P(x, 4), P(x, 6)); };
+
+const SENSOR_BASICS = [
+  sensorGoal('Wake the sensor',
+    'A sensor module needs power before it can sense anything. Connect the PIR motion sensor to the 5 V supply.',
+    'VCC goes to the + rail along the top, GND to the − rail along the bottom. The red light on the module shows it has power.',
+    { inputs: [IN('pir', 0, { powered: false })], allowed: ['wire'] },
+    [{ text: 'S1 has power', test: (b) => !!b.byName('S1')?.powered }, noOverload], 1.5,
+    (add) => { wire(add, P(-12, -2), P(-12, -6)); wire(add, P(-10, -2), P(-10, 6)); }),
+  sensorLevel('Motion light',
+    'Light LED L1 whenever the PIR sees motion. The sensor already has power.',
+    'The PIR\'s OUT pin goes to 5 V when it sees motion. Run it through a resistor into the LED, and the LED\'s other leg to the − rail.',
+    { inputs: [IN('pir', 0)], fixtures: [LED('L1', 12, 'yellow')], outputs: ['L1'] }, ([a]) => [a],
+    (add) => { ledFrom(add, sig('pir', -12), 12); }),
+  sensorLevel('Touch lamp',
+    'Light L1 while someone touches the touch pad.',
+    'Same idea as the PIR: the touch sensor\'s SIG pin goes HIGH while it is touched.',
+    { inputs: [IN('touch', 0)], fixtures: [LED('L1', 12, 'blue')], outputs: ['L1'] }, ([a]) => [a],
+    (add) => { ledFrom(add, sig('touch', -12), 12, 100); }),
+  sensorLevel('Upside down',
+    'The IR obstacle sensor is "active LOW": its OUT pin drops to 0 V when something is in front. Light L1 when it sees an object.',
+    'Flip the LED around: feed it from the + rail through a resistor, and let the sensor\'s OUT pin be the path to ground. When OUT drops LOW, current flows.',
+    { inputs: [IN('ir', 0)], fixtures: [LED('L1', 12, 'red')], outputs: ['L1'] }, ([a]) => [a],
+    (add) => { ledSink(add, 12, sig('ir', -12)); }),
+  sensorGoal('Five volts only',
+    'This bench runs on 9 V, but the PIR module is rated for 5 V. Power it with 4.5 to 5.5 V without burning it out.',
+    'The module draws about 5 mA, like a 1 kΩ resistor. A resistor in series with VCC can drop the extra 4 V: Ohm\'s law gives the value.',
+    { V: 9, inputs: [IN('pir', 0, { powered: false })], allowed: ['wire', 'resistor', 'diode'] },
+    [{ text: 'S1 has power', test: (b) => !!b.byName('S1')?.powered }, { text: 'S1 supply between 4.5 and 5.5 V', test: (b) => { const v = b.byName('S1')?.Vd; return v >= 4.5 && v <= 5.5; } }, noOverload], 2,
+    (add) => { R(add, P(-12, -6), P(-12, -2), 800); wire(add, P(-10, -2), P(-10, 6)); }),
+  sensorLevel('Two sensors, two lights',
+    'Motion lights L1, touch lights L2, each on its own.',
+    'Two separate circuits, one per sensor, both fed from the same rails.',
+    { inputs: [IN('pir', 0), IN('touch', 1)], fixtures: [LED('L1', 12, 'yellow'), LED('L2', 16, 'blue')], outputs: ['L1', 'L2'] }, ([a, b]) => [a, b],
+    (add) => { ledFrom(add, sig('pir', -12), 12); ledFrom(add, sig('touch', -7), 16, 100); }),
+  sensorLevel('Motion buzzer',
+    'Sound buzzer BZ when the PIR sees motion.',
+    'An active buzzer beeps when current flows through it the right way: + leg (top) toward the signal, − leg to ground.',
+    { inputs: [IN('pir', 0)], fixtures: [{ kind: 'buzzer', name: 'BZ', x: 12 }], outputs: ['BZ'] }, ([a]) => [a],
+    (add) => { bzFrom(add, sig('pir', -12), 12); }),
+  sensorLevel('Gas alarm',
+    'The MQ-2 gas sensor\'s DO pin is active LOW: it drops to 0 V when it smells gas. Sound BZ when there is gas.',
+    'Like the IR sensor: buzzer + leg to the + rail, − leg to DO. When DO drops LOW, the buzzer has a path to ground.',
+    { inputs: [IN('gas', 0)], fixtures: [{ kind: 'buzzer', name: 'BZ', x: 12 }], outputs: ['BZ'] }, ([a]) => [a],
+    (add) => { wire(add, P(12, -6), P(12, 0)); wire(add, P(12, 4), sig('gas', -12, 'DO')); }),
+];
+
+const Y = (x = 12) => ({ kind: 'meter', name: 'Y', x });
+const ANALOG = [
+  sensorLevel('Read the knob',
+    'Wire potentiometer S1 so meter Y reads 5 V with the knob turned up and 0 V turned down.',
+    'A potentiometer is a voltage divider you can turn: pin 1 to +, pin 3 to −, and the middle pin (W) gives anything in between.',
+    { inputs: [IN('pot', 0, { stubs: false })], fixtures: [Y()], outputs: ['Y'], allowed: ['wire'] }, ([a]) => [a],
+    (add) => { wire(add, P(-12, -2), P(-12, -6)); wire(add, P(-8, -2), P(-8, 6)); wire(add, P(-10, -2), P(-10, 0)); wire(add, P(-10, 0), P(12, -2)); }),
+  sensorLevel('Light meter',
+    'The light sensor module\'s AOUT pin gives a voltage that rises with the light. Show it on meter Y.',
+    'Analog sensors give a voltage, not just on or off. Wire AOUT to the top of the meter.',
+    { inputs: [IN('ldr', 0)], fixtures: [Y()], outputs: ['Y'], allowed: ['wire'] }, ([a]) => [a],
+    (add) => { wire(add, sig('ldr', -12), P(12, -2)); }),
+  sensorLevel('Photoresistor divider',
+    'S1 is a bare photoresistor: its resistance falls in bright light. Make Y read HIGH in bright light and LOW in the dark.',
+    'Put a 10 kΩ resistor from the middle point to the − rail. In bright light the photoresistor wins and the middle point rises.',
+    { inputs: [{ type: 'photo', name: 'S1', x: -10, at: 'top' }], fixtures: [Y()], outputs: ['Y'], allowed: ['wire', 'resistor'] }, ([a]) => [a],
+    (add) => { R(add, P(-10, -2), P(-10, 6), 10000); wire(add, P(-10, -2), P(12, -2)); }),
+  sensorLevel('Dark detector',
+    'This time the photoresistor is on the bottom. Make Y read HIGH in the dark and LOW in bright light.',
+    'Swap the roles: a fixed resistor from the + rail to the middle point. In the dark the photoresistor\'s resistance is huge, so the middle point rises.',
+    { inputs: [{ type: 'photo', name: 'S1', x: -10, at: 'bottom' }], fixtures: [Y()], outputs: ['Y'], allowed: ['wire', 'resistor'] }, ([a]) => [!a],
+    (add) => { R(add, P(-10, -6), P(-10, -2), 10000); wire(add, P(-10, -2), P(12, -2)); }),
+  sensorLevel('Thirsty plant',
+    'The soil sensor\'s AOUT voltage falls as the soil gets wetter. Show it on Y: HIGH when the soil is dry.',
+    'Just read it: AOUT to the meter. Notice which way it goes: dry soil gives the higher voltage.',
+    { inputs: [IN('soil', 0)], fixtures: [Y()], outputs: ['Y'], allowed: ['wire'] }, ([a]) => [!a],
+    (add) => { wire(add, sig('soil', -12), P(12, -2)); }),
+  sensorLevel('Gas level',
+    'Read the gas sensor\'s analog output AO on meter Y: HIGH with gas in the air, LOW in clean air.',
+    'The MQ-2 has two outputs. DO is on or off; AO is a voltage that grows with the gas.',
+    { inputs: [IN('gas', 0)], fixtures: [Y()], outputs: ['Y'], allowed: ['wire'] }, ([a]) => [a],
+    (add) => { wire(add, sig('gas', -12, 'AO'), P(12, -2)); }),
+  sensorLevel('Dimmer',
+    'Use potentiometer S1 to dim L1: lit with the knob up, dark with the knob down.',
+    'Use the pot as a variable resistor: pin 1 to the + rail, the wiper (W) through a 220 Ω resistor into the LED.',
+    { inputs: [IN('pot', 0, { stubs: false })], fixtures: [LED('L1', 12, 'green')], outputs: ['L1'] }, ([a]) => [a],
+    (add) => { wire(add, P(-12, -2), P(-12, -6)); ledFrom(add, P(-10, -2), 12); }),
+  sensorLevel('How far?',
+    'Make meter Y read HIGH when an object is far from the ultrasonic sensor and LOW when it is near.',
+    'Hold TRIG HIGH (wire it to the + rail) and the sensor pulses ECHO over and over. The pulses get longer with distance, so ECHO\'s average voltage grows.',
+    { inputs: [IN('sonar', 0)], fixtures: [Y()], outputs: ['Y'], allowed: ['wire'] }, ([a]) => [a],
+    (add) => { wire(add, P(-11, -2), P(-11, -6)); wire(add, sig('sonar', -12), P(12, -2)); }),
+  sensorLevel('Hot or cold',
+    'S1 is a thermistor: its resistance falls as it warms up. Make Y read HIGH when hot and LOW when cold.',
+    'Same divider trick as the photoresistor: a 10 kΩ resistor from the middle point to the − rail.',
+    { inputs: [{ type: 'ntc', name: 'S1', x: -10, at: 'top' }], fixtures: [Y()], outputs: ['Y'], allowed: ['wire', 'resistor'] }, ([a]) => [a],
+    (add) => { R(add, P(-10, -2), P(-10, 6), 10000); wire(add, P(-10, -2), P(12, -2)); }),
+  sensorLevel('Reading active LOW',
+    'Show the IR sensor\'s OUT pin on meter Y. Predict it first: what does Y read when something is in front?',
+    'Active LOW means the pin is HIGH when nothing is there and LOW when something is.',
+    { inputs: [IN('ir', 0)], fixtures: [Y()], outputs: ['Y'], allowed: ['wire'] }, ([a]) => [!a],
+    (add) => { wire(add, sig('ir', -12), P(12, -2)); }),
+];
+
+const TRANSISTOR_SENSE = [
+  sensorLevel('Night light',
+    'Light L1 in the dark using the photoresistor and a transistor. It must stay dark in bright light.',
+    'Make the dark detector (a resistor above the photoresistor, try 47 kΩ), then feed its middle point through 10 kΩ into a transistor\'s base. The LED and a 220 Ω resistor go on the collector.',
+    { inputs: [{ type: 'photo', name: 'S1', x: -10, at: 'bottom' }], fixtures: [LED('L1', 12, 'white')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a]) => [!a],
+    (add) => { R(add, P(-10, -6), P(-10, -2), 47000); const c = npnSwitch(add, P(-10, -2), 2); ledSink(add, 12, c); }),
+  sensorLevel('Daylight alarm',
+    'Light L1 in bright light, through a transistor.',
+    'Photoresistor on top, 10 kΩ underneath: the middle point rises in bright light. Feed it to the transistor.',
+    { inputs: [{ type: 'photo', name: 'S1', x: -10, at: 'top' }], fixtures: [LED('L1', 12, 'yellow')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a]) => [a],
+    (add) => { R(add, P(-10, -2), P(-10, 6), 10000); const c = npnSwitch(add, P(-10, -2), 2); ledSink(add, 12, c); }),
+  sensorLevel('Water me',
+    'Light L1 when the soil is dry. Careful: even wet soil gives about 1.5 V, which can creep a transistor on.',
+    'Raise the switch-on point: put a diode in series with the base resistor, and a 10 kΩ resistor from the base to ground. Now a weak signal cannot creep the transistor on.',
+    { inputs: [IN('soil', 0)], fixtures: [LED('L1', 12, 'red')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a]) => [!a],
+    (add) => { add('diode', sig('soil', -12), P(-4, 2), {}); const c = npnSwitch(add, P(-4, 2), 2); R(add, P(2, 0), P(2, 6), 10000); ledSink(add, 12, c); }),
+  sensorLevel('Smoke fan',
+    'Turn on L1 (the fan light) through a transistor when the gas sensor\'s AO voltage is high.',
+    'AO is low in clean air and high with gas. Base resistor from AO to the transistor, LED on the collector.',
+    { inputs: [IN('gas', 0)], fixtures: [LED('L1', 12, 'green')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a]) => [a],
+    (add) => { const c = npnSwitch(add, sig('gas', -12, 'AO'), 2); ledSink(add, 12, c); }),
+  sensorLevel('Heat warning',
+    'Light L1 when the thermistor is hot, through a transistor.',
+    'Thermistor on top, a resistor below, middle point to the base. If it lights when cold too, make the bottom resistor smaller (try 4.7 kΩ).',
+    { inputs: [{ type: 'ntc', name: 'S1', x: -10, at: 'top' }], fixtures: [LED('L1', 12, 'red')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a]) => [a],
+    (add) => { R(add, P(-10, -2), P(-10, 6), 4700); const c = npnSwitch(add, P(-10, -2), 2); ledSink(add, 12, c); }),
+  sensorLevel('Frost warning',
+    'Light L1 when the thermistor is cold. This time it sits at the bottom of the divider.',
+    'A resistor from the + rail to the middle point. If it still glows when hot, make that resistor bigger (try 22 kΩ).',
+    { inputs: [{ type: 'ntc', name: 'S1', x: -10, at: 'bottom' }], fixtures: [LED('L1', 12, 'blue')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a]) => [!a],
+    (add) => { R(add, P(-10, -6), P(-10, -2), 22000); const c = npnSwitch(add, P(-10, -2), 2); ledSink(add, 12, c, 100); }),
+  sensorLevel('Big load, small sensor',
+    'Touch must light all three LEDs at once. Together they need more current than the sensor can give, so use a transistor.',
+    'Each LED gets its own resistor from the + rail; all three cathodes join at the collector. Use a stronger base drive (4.7 kΩ).',
+    { inputs: [IN('touch', 0)], fixtures: [LED('L1', 12), LED('L2', 15, 'green'), LED('L3', 18, 'yellow')], outputs: ['L1', 'L2', 'L3'], need: { bjt: [1, 9] } }, ([a]) => [a, a, a],
+    (add) => { const c = npnSwitch(add, sig('touch', -12), 2, 4700); for (const x of [12, 15, 18]) ledSink(add, x, c); }),
+  sensorLevel('Light and sound',
+    'When the PIR sees motion, light L1 and sound BZ together, both switched by one transistor.',
+    'Put the LED (with its resistor) and the buzzer side by side between the + rail and the collector.',
+    { inputs: [IN('pir', 0)], fixtures: [LED('L1', 12), { kind: 'buzzer', name: 'BZ', x: 16 }], outputs: ['L1', 'BZ'], need: { bjt: [1, 9] } }, ([a]) => [a, a],
+    (add) => { const c = npnSwitch(add, sig('pir', -12), 2, 4700); ledSink(add, 12, c); wire(add, P(16, -6), P(16, 0)); wire(add, P(16, 4), c); }),
+  sensorLevel('All quiet',
+    'Light L1 when the PIR sees NO motion, and turn it off when it does.',
+    'A NOT stage: a 1 kΩ pull-up on the collector keeps it HIGH until motion turns the transistor on. Take the LED from the collector to ground.',
+    { inputs: [IN('pir', 0)], fixtures: [LED('L1', 12, 'green')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a]) => [!a],
+    (add) => { const c = notPull(add, sig('pir', -12), 2); wire(add, c, P(12, 0)); wire(add, P(12, 4), P(12, 6)); }),
+  sensorLevel('Path is clear',
+    'Light L1 when the IR sensor sees an object, using a transistor to flip its active-LOW signal.',
+    'OUT is HIGH when clear, so it keeps a transistor on. A NOT stage with the LED on its pulled-up collector lights when OUT drops.',
+    { inputs: [IN('ir', 0)], fixtures: [LED('L1', 12, 'red')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a]) => [a],
+    (add) => { const c = notPull(add, sig('ir', -12), 2); wire(add, c, P(12, 0)); wire(add, P(12, 4), P(12, 6)); }),
+];
+
+const SENSOR_LOGIC = [
+  sensorLevel('Either sensor',
+    'Y goes HIGH when the PIR sees motion OR the touch pad is touched.',
+    'Diode OR: a diode from each sensor\'s signal to Y. The meter itself pulls Y down when both are off.',
+    { inputs: [IN('pir', 0), IN('touch', 1)], fixtures: [Y()], outputs: ['Y'], allowed: ['wire', 'diode', 'resistor'] }, ([a, b]) => [a || b],
+    (add) => { add('diode', sig('pir', -12), P(2, 0), {}); add('diode', sig('touch', -7), P(2, 0), {}); wire(add, P(2, 0), P(12, -2)); }),
+  sensorLevel('Both sensors',
+    'Y goes HIGH only with motion AND touch together.',
+    'Diode AND: a 10 kΩ pull-up holds Y high, and a diode from Y back to each sensor lets either one drag it down.',
+    { inputs: [IN('pir', 0), IN('touch', 1)], fixtures: [Y()], outputs: ['Y'], allowed: ['wire', 'diode', 'resistor'] }, ([a, b]) => [a && b],
+    (add) => { const y = diodeAnd(add, [sig('pir', -12), sig('touch', -7)], 2); wire(add, y, P(12, -2)); }),
+  sensorLevel('Night watch',
+    'Y goes HIGH only when it is dark AND there is motion: a security light that ignores daytime.',
+    'Build the dark detector (a 47 kΩ resistor above the photoresistor), then a diode AND of its middle point and the PIR.',
+    { inputs: [{ type: 'photo', name: 'S1', x: -10, at: 'bottom' }, IN('pir', 1)], fixtures: [Y()], outputs: ['Y'] }, ([a, b]) => [!a && b],
+    (add) => { R(add, P(-10, -6), P(-10, -2), 47000); const y = diodeAnd(add, [P(-10, -2), sig('pir', -7)], 2); wire(add, y, P(12, -2)); }),
+  sensorLevel('Gas or heat',
+    'Y goes HIGH if there is gas in the air OR the thermistor gets hot.',
+    'Gas AO and the thermistor divider both give a rising voltage. Join them into Y with a diode each.',
+    { inputs: [IN('gas', 0), { type: 'ntc', name: 'S2', x: -6, at: 'top' }], fixtures: [Y()], outputs: ['Y'] }, ([a, b]) => [a || b],
+    (add) => { R(add, P(-6, -2), P(-6, 6), 10000); add('diode', sig('gas', -12, 'AO'), P(2, 0), {}); add('diode', P(-6, -2), P(2, 0), {}); wire(add, P(2, 0), P(12, -2)); }),
+  sensorLevel('Disarm switch',
+    'An alarm with a disarm pad: Y is HIGH for motion, unless someone is touching the pad.',
+    '"Motion AND NOT touch". Flip the touch signal with a NOT stage, then a diode AND with the PIR.',
+    { inputs: [IN('pir', 0), IN('touch', 1)], fixtures: [Y(14)], outputs: ['Y'], need: { bjt: [1, 9] } }, ([a, b]) => [a && !b],
+    (add) => { const nt = notPull(add, sig('touch', -7), 2); const y = diodeAnd(add, [sig('pir', -12), nt], 8); wire(add, y, P(14, -2)); }),
+  sensorLevel('Three zones',
+    'Y is HIGH if the PIR sees motion, OR the touch pad is touched, OR the IR sensor sees an object.',
+    'The IR sensor is active LOW, so flip it first with a NOT stage. Then a three-way diode OR.',
+    { inputs: [IN('pir', 0), IN('touch', 1), IN('ir', 2)], fixtures: [Y(14)], outputs: ['Y'], need: { bjt: [1, 9] } }, ([a, b, c]) => [a || b || c],
+    (add) => { const ni = notPull(add, sig('ir', -2), 2); for (const i of [sig('pir', -12), sig('touch', -7), ni]) add('diode', i, P(8, 0), {}); wire(add, P(8, 0), P(14, -2)); }),
+  sensorLevel('Doorbell',
+    'Sound BZ when the IR sensor sees someone at the door.',
+    'IR OUT drops LOW for an object. Flip it with a NOT stage, then switch the buzzer with a second transistor.',
+    { inputs: [IN('ir', 0)], fixtures: [{ kind: 'buzzer', name: 'BZ', x: 14 }], outputs: ['BZ'], need: { bjt: [2, 9] } }, ([a]) => [a],
+    (add) => { const n = notPull(add, sig('ir', -12), 2); const c = npnSwitch(add, n, 7, 4700); wire(add, P(14, -6), P(14, 0)); wire(add, P(14, 4), c); }),
+  sensorLevel('Two out of three',
+    'Three sensors vote: Y goes HIGH when at least two of them are triggered.',
+    'Check every pair with a diode AND (1+2, 2+3, 1+3), then OR the three results into Y with diodes.',
+    { inputs: [IN('pir', 0), IN('touch', 1), IN('pir', 2)], fixtures: [Y(14)], outputs: ['Y'] }, ([a, b, c]) => [a + b + c >= 2],
+    (add) => {
+      const s1 = sig('pir', -12), s2 = sig('touch', -7), s3 = sig('pir', -2);
+      for (const o of [diodeAnd(add, [s1, s2], 2), diodeAnd(add, [s2, s3], 4), diodeAnd(add, [s1, s3], 6)]) add('diode', o, P(10, 0), {});
+      wire(add, P(10, 0), P(14, -2));
+    }),
+  sensorLevel('Hallway switch',
+    'Two touch pads, one at each end of a hallway. Y is HIGH when exactly one pad is touched.',
+    'That is XOR: build an OR and a NAND from the two signals and join them with a diode AND.',
+    { inputs: [IN('touch', 0), IN('touch', 1)], fixtures: [Y(30)], outputs: ['Y'], need: { bjt: [2, 12] }, width: 32 }, ([a, b]) => [a !== b],
+    (add) => { const y = xorGate(add, sig('touch', -12), sig('touch', -7), 2); wire(add, y, P(30, -2)); }),
+  sensorLevel('All clear',
+    'Light L1 only when nothing is happening: no motion AND no touch.',
+    'A NOR: two transistors side by side under one pull-up. The LED goes from the shared collector to ground.',
+    { inputs: [IN('pir', 0), IN('touch', 1)], fixtures: [LED('L1', 14, 'green')], outputs: ['L1'], need: { bjt: [2, 9] } }, ([a, b]) => [!(a || b)],
+    (add) => { const y = norGate(add, [sig('pir', -12), sig('touch', -7)], 2); wire(add, y, P(14, 0)); wire(add, P(14, 4), P(14, 6)); }),
+];
+
+const RGBX = 8; // the RGB LED's first leg (R); then − at +1, G at +2, B at +3
+const rgbLeg = (c) => P(RGBX + { R: 0, '−': 1, G: 2, B: 3 }[c], 2);
+const RGB_CHAN = (b, c) => { const e = b.byName('RGB1'); return e?.Ich ? e.Ich['RGB'.indexOf(c)] : 0; };
+const RGB_LEVELS = [
+  sensorGoal('First colour',
+    'RGB1 is a 4-leg RGB LED: one leg for each colour and a shared minus leg. Light only its red part, between 8 and 20 mA.',
+    'The second leg (−) is the common cathode: wire it to the − rail. Then the R leg through a 220 Ω resistor to the + rail.',
+    { inputs: [], fixtures: [{ kind: 'rgb', name: 'RGB1', x: RGBX }], allowed: ['wire', 'resistor'] },
+    [{ text: 'Red between 8 and 20 mA', test: (b) => RGB_CHAN(b, 'R') >= 0.008 && RGB_CHAN(b, 'R') <= 0.02 }, { text: 'Green and blue off', test: (b) => RGB_CHAN(b, 'G') < 0.0005 && RGB_CHAN(b, 'B') < 0.0005 }, noOverload], 2,
+    (add) => { wire(add, rgbLeg('−'), P(RGBX + 1, 6)); R(add, P(RGBX, -6), rgbLeg('R'), 220); }),
+  sensorGoal('White light',
+    'Light all three colours of RGB1 at 5 mA or more each. Red, green and blue together look white.',
+    'Each colour needs its own resistor: never share one, because the colours drop different voltages.',
+    { inputs: [], fixtures: [{ kind: 'rgb', name: 'RGB1', x: RGBX }], allowed: ['wire', 'resistor'] },
+    ['R', 'G', 'B'].map((c) => ({ text: `${{ R: 'Red', G: 'Green', B: 'Blue' }[c]} at 5 mA or more`, test: (b) => RGB_CHAN(b, c) >= 0.005 })).concat([noOverload]), 2,
+    (add) => { wire(add, rgbLeg('−'), P(RGBX + 1, 6)); for (const c of ['R', 'G', 'B']) R(add, P(rgbLeg(c).x, -6), rgbLeg(c), 220); }),
+  sensorLevel('Colour switches',
+    'Three switches, three colours: S1 turns red on, S2 green, S3 blue.',
+    'One resistor per colour, each fed from its own switch. Mix them: red + green makes yellow.',
+    { inputs: [{ type: 'switch', name: 'S1', x: -12 }, { type: 'switch', name: 'S2', x: -8 }, { type: 'switch', name: 'S3', x: -4 }], fixtures: [{ kind: 'rgb', name: 'RGB1', x: RGBX }], outputs: ['RGB1.R', 'RGB1.G', 'RGB1.B'], allowed: ['wire', 'resistor'] }, ([a, b, c]) => [a, b, c],
+    (add) => { wire(add, rgbLeg('−'), P(RGBX + 1, 6)); R(add, P(-12, -2), rgbLeg('R'), 220); R(add, P(-8, -2), rgbLeg('G'), 220); R(add, P(-4, -2), rgbLeg('B'), 220); }),
+  sensorGoal('Mix yellow',
+    'Make RGB1 glow yellow: red and green at 8 mA or more, blue off.',
+    'Yellow is red plus green light. Leave the blue leg unconnected.',
+    { inputs: [], fixtures: [{ kind: 'rgb', name: 'RGB1', x: RGBX }], allowed: ['wire', 'resistor'] },
+    [{ text: 'Red at 8 mA or more', test: (b) => RGB_CHAN(b, 'R') >= 0.008 }, { text: 'Green at 8 mA or more', test: (b) => RGB_CHAN(b, 'G') >= 0.008 }, { text: 'Blue off', test: (b) => RGB_CHAN(b, 'B') < 0.0005 }, noOverload], 2,
+    (add) => { wire(add, rgbLeg('−'), P(RGBX + 1, 6)); R(add, P(RGBX, -6), rgbLeg('R'), 220); R(add, P(RGBX + 2, -6), rgbLeg('G'), 220); }),
+  sensorLevel('Fade the blue',
+    'Use potentiometer S1 to fade RGB1\'s blue: bright with the knob up, off with the knob down.',
+    'The pot as a variable resistor in series with the blue leg: pin 1 to the + rail, the wiper through a small resistor to B.',
+    { inputs: [IN('pot', 0, { stubs: false })], fixtures: [{ kind: 'rgb', name: 'RGB1', x: RGBX }], outputs: ['RGB1.B'], allowed: ['wire', 'resistor'] }, ([a]) => [a],
+    (add) => { wire(add, rgbLeg('−'), P(RGBX + 1, 6)); wire(add, P(-12, -2), P(-12, -6)); R(add, P(-10, -2), rgbLeg('B'), 100); }),
+  sensorLevel('Sensor colours',
+    'Motion shows red on RGB1, touch shows blue. Both at once makes purple.',
+    'Each sensor drives its own colour leg through its own resistor.',
+    { inputs: [IN('pir', 0), IN('touch', 1)], fixtures: [{ kind: 'rgb', name: 'RGB1', x: RGBX }], outputs: ['RGB1.R', 'RGB1.B'], allowed: ['wire', 'resistor'] }, ([a, b]) => [a, b],
+    (add) => { wire(add, rgbLeg('−'), P(RGBX + 1, 6)); R(add, sig('pir', -12), rgbLeg('R'), 220); R(add, sig('touch', -7), rgbLeg('B'), 100); }),
+];
+
+const PROJECTS = [
+  sensorLevel('Smart night lamp',
+    'Light L1 only when it is dark AND someone moves. Daylight motion and an empty dark room both stay dark.',
+    'Dark detector plus PIR into a diode AND, then a transistor drives the LED. A diode in the base line stops the AND\'s 0.7 V low from creeping the transistor on.',
+    { inputs: [{ type: 'photo', name: 'S1', x: -10, at: 'bottom' }, IN('pir', 1)], fixtures: [LED('L1', 16, 'white')], outputs: ['L1'], need: { bjt: [1, 9] } }, ([a, b]) => [!a && b],
+    (add) => { R(add, P(-10, -6), P(-10, -2), 47000); const y = diodeAnd(add, [P(-10, -2), sig('pir', -7)], 2); add('diode', y, P(4, 2), {}); const c = npnSwitch(add, P(4, 2), 6); ledSink(add, 16, c); }),
+  sensorLevel('Plant guard',
+    'When the soil is dry, light L1 AND sound BZ. Wet soil keeps both quiet.',
+    'Like "Water me": a diode in the base line and a 10 kΩ from base to ground. The LED and buzzer together need more current, so use a smaller base resistor (2.2 kΩ).',
+    { inputs: [IN('soil', 0)], fixtures: [LED('L1', 12), { kind: 'buzzer', name: 'BZ', x: 16 }], outputs: ['L1', 'BZ'], need: { bjt: [1, 9] } }, ([a]) => [!a, !a],
+    (add) => { add('diode', sig('soil', -12), P(-4, 2), {}); const c = npnSwitch(add, P(-4, 2), 2, 2200); R(add, P(2, 0), P(2, 6), 10000); ledSink(add, 12, c); wire(add, P(16, -6), P(16, 0)); wire(add, P(16, 4), c); }),
+  sensorLevel('Kitchen safety',
+    'Gas in the air sounds BZ; clean air lights the green L1. Use the gas sensor\'s DO pin for both.',
+    'DO is LOW with gas: it can sink the buzzer from the + rail. In clean air DO is HIGH, but lighting an LED straight from it would pull it down and make the buzzer hum, so switch the green LED with a transistor, with a diode in its base line so the buzzer current on DO cannot turn it on.',
+    { inputs: [IN('gas', 0)], fixtures: [{ kind: 'buzzer', name: 'BZ', x: 12 }, LED('L1', 16, 'green')], outputs: ['BZ', 'L1'], need: { bjt: [1, 9] } }, ([a]) => [a, !a],
+    (add) => { const d = sig('gas', -12, 'DO'); wire(add, P(12, -6), P(12, 0)); wire(add, P(12, 4), d); add('diode', d, P(-4, 2), {}); const c = npnSwitch(add, P(-4, 2), 2); ledSink(add, 16, c); }),
+  sensorLevel('Parking sensor',
+    'An object near the ultrasonic sensor lights the red L1; far away lights the green L2.',
+    'Hold TRIG high. ECHO is high when far: it can light the green LED directly. A NOT stage on ECHO lights the red one when near.',
+    { inputs: [IN('sonar', 0, { trig: true })], fixtures: [LED('L1', 12, 'red'), LED('L2', 16, 'green')], outputs: ['L1', 'L2'], need: { bjt: [1, 9] } }, ([a]) => [!a, a],
+    (add) => { const e = sig('sonar', -12); const c = notPull(add, e, 2); wire(add, c, P(12, 0)); wire(add, P(12, 4), P(12, 6)); ledFrom(add, e, 16); }),
+  sensorLevel('Home security',
+    'Sound BZ when it is dark AND (the PIR sees motion OR the IR sensor sees an object).',
+    'Flip IR with a NOT stage and OR it with the PIR using diodes. Give the OR a strong pull-down (1 kΩ), or the AND stage after it will leak current in and fake a HIGH. Then AND with the dark detector and drive the buzzer through a transistor.',
+    { inputs: [{ type: 'photo', name: 'S1', x: -10, at: 'bottom' }, IN('pir', 1), IN('ir', 2)], fixtures: [{ kind: 'buzzer', name: 'BZ', x: 24 }], outputs: ['BZ'], need: { bjt: [2, 9] }, width: 28 },
+    ([a, b, c]) => [!a && (b || c)],
+    (add) => {
+      R(add, P(-10, -6), P(-10, -2), 47000);
+      const ni = notPull(add, sig('ir', -2), 2);
+      add('diode', sig('pir', -7), P(8, 2), {}); add('diode', ni, P(8, 2), {}); R(add, P(8, 2), P(8, 6), 1000);
+      const y = diodeAnd(add, [P(-10, -2), P(8, 2)], 10);
+      add('diode', y, P(12, 2), {}); const col = npnSwitch(add, P(12, 2), 14, 4700);
+      wire(add, P(24, -6), P(24, 0)); wire(add, P(24, 4), col);
+    }),
+  sensorLevel('Weather light',
+    'RGB1 shows the temperature: red when the thermistor is hot, blue when it is cold.',
+    'Divider: thermistor on top, 4.7 kΩ below. An emitter follower (collector to +, emitter through 100 Ω to the red leg) lights red when hot; a NOT stage with a 330 Ω pull-up drives blue when cold.',
+    { inputs: [{ type: 'ntc', name: 'S1', x: -10, at: 'top' }], fixtures: [{ kind: 'rgb', name: 'RGB1', x: 16 }], outputs: ['RGB1.R', 'RGB1.B'], need: { bjt: [2, 9] }, width: 24 }, ([a]) => [a, !a],
+    (add) => {
+      R(add, P(-10, -2), P(-10, 6), 4700);
+      R(add, P(-10, -2), P(2, 0), 1000); npn(add, P(2, 0)); wire(add, P(4, -2), P(4, -6)); R(add, P(4, 2), P(16, 2), 100);
+      R(add, P(-10, -2), P(8, 0), 10000); npn(add, P(8, 0)); wire(add, P(10, 2), P(10, 6)); R(add, P(10, -6), P(10, -2), 330); wire(add, P(10, -2), P(19, 2));
+      wire(add, P(17, 2), P(17, 6));
+    }),
+];
+
 // Chapters, in order. The Missions panel shows where a level sits inside its chapter.
-const CHAPTERS = [['Basics', BASICS], ['Resistors', RESISTORS], ['LEDs', LEDS], ['Diodes & caps', DIODES], ['Transistors', TRANSISTORS], ['Logic', LOGIC]];
+const CHAPTERS = [['Basics', BASICS], ['Resistors', RESISTORS], ['LEDs', LEDS], ['Diodes & caps', DIODES], ['Transistors', TRANSISTORS], ['Logic', LOGIC],
+  ['Sensor basics', SENSOR_BASICS], ['Analog sensors', ANALOG], ['Sensors + transistors', TRANSISTOR_SENSE], ['Sensor logic', SENSOR_LOGIC], ['RGB LED', RGB_LEVELS], ['Projects', PROJECTS]];
 const HAND = [];
 for (const [name, list] of CHAPTERS) list.forEach((m, i) => HAND.push({ ...m, chapter: { name, index: i + 1, count: list.length } }));
 
@@ -652,8 +1013,11 @@ export async function truthTest(bench, m, settle, onRow) {
     m.logic.inputs.forEach((n, i) => bench.setInput(n, combo[i]));
     await settle();
     const want = m.logic.truth(combo);
-    const got = m.logic.outputs.map((n) => bench.voltageAt(n, 0));
-    const ok = got.every((v, i) => (want[i] ? v >= HIGH : v <= LOW));
+    // Outputs: a meter reads HIGH at 3.0 V or more and LOW at 1.5 V or less; an LED, buzzer or RGB colour is
+    // HIGH when it is on (lit above 2 mA, a buzzer above 5 mA) and LOW when it is clearly off (below 0.5 mA).
+    const read = m.logic.outputs.map((n) => bench.readOutput(n));
+    const got = read.map((r) => r.text);
+    const ok = read.every((r, i) => (want[i] ? r.high : r.low));
     const row = { combo, want, got, ok };
     rows.push(row); onRow?.(row, rows);
   }

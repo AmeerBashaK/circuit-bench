@@ -1,15 +1,16 @@
 import * as React from 'react';
 import {
   Barcode, Button, DataList, DecodeText, Dialog, Field, Gauge, GridBackground, Hatch, Input, LogStream, Menu,
-  Meter, MonohudProvider, Panel, Progress, Readout, Select, Status, Switch, Tabs, Tag, Tooltip, useToast,
+  Meter, MonohudProvider, Panel, Progress, Readout, Select, Slider, Status, Switch, Tabs, Tag, Tooltip, useToast,
 } from '@monohud/react';
 import {
-  createBench, EXAMPLES, FIELDS, TOOLS, TWO, TYPES, fA, fV, fW, health, valueText,
+  BLOCKS, MORE_PARTS, createBench, EXAMPLES, FIELDS, TOOLS, TWO, TYPES, fA, fV, fW, health, isPoint, valueText,
 } from './engine.js';
 import { HAND_LEVELS, combos, logicRules, mission, truthTest } from './missions.js';
 import { IDE } from './ide/IDE.jsx';
 import { touchUI } from './platform.js';
 import { openProject, saveProject } from './projectFile.js';
+import { isMuted, setMuted } from './sound.js';
 
 const pad = (v, n = 2) => String(v).padStart(n, '0');
 const stamp = (s) => `${pad(Math.floor(s / 60))}:${pad(Math.floor(s % 60))}.${Math.floor((s % 1) * 10)}`;
@@ -223,6 +224,7 @@ function Bench({ theme, setTheme, motion, setMotion, sound, setSound, setSurge, 
               <Menu.Separator />
               <Menu.Item onClick={() => setMotion(motion === 'full' ? 'subtle' : 'full')}>{motion === 'full' ? 'Reduce motion' : 'Full motion'}</Menu.Item>
               <Menu.Item onClick={() => setSound(!sound)} hint={sound ? 'On' : 'Off'}>Interface sound</Menu.Item>
+              <Menu.Item onClick={() => { setMuted(!isMuted()); setTick((x) => x + 1); }} hint={isMuted() ? 'Off' : 'On'} closeOnClick={false}>Buzzer sound</Menu.Item>
               <Menu.Separator />
               <div className="settings__label mh-micro" role="presentation">Text colour</div>
                 {TEXT_COLORS.map(([id, label, c]) => (
@@ -249,6 +251,11 @@ function Bench({ theme, setTheme, motion, setMotion, sound, setSound, setSurge, 
               </Button>
             </Tooltip>
           ) : <span key={i} className="tools__sep" aria-hidden="true" />)}
+          <span className="tools__sep" aria-hidden="true" />
+          <Select className="tools__more" aria-label="More parts" placeholder="More parts…" disabled={!bench}
+            value={bench && MORE_PARTS.some((x) => x && x[0] === bench.tool) ? bench.tool : null}
+            items={MORE_PARTS.filter(Boolean).filter(([k]) => !bench || bench.allowedTool(k)).map(([value, label]) => ({ value, label }))}
+            onValueChange={(v) => v && bench.setTool(v)} />
         </div>
         <div className="run">
           <Button size="sm" variant={bench?.running ? 'secondary' : 'primary'} onClick={() => bench.togglePlay()}>{bench?.running ? 'Pause' : 'Run'}</Button>
@@ -274,7 +281,7 @@ function Bench({ theme, setTheme, motion, setMotion, sound, setSound, setSurge, 
         <Panel title={mode === 'game' ? `Mission ${pad(level)}` : 'Bench'} meta={bench ? `X${bench.center.x} Y${bench.center.y} / ${Math.round(bench.zoom * 100)}%` : ''} className="stage" enterDelay={120}>
           <div className="stage__wrap">
             <canvas ref={cvRef} className="stage__cv" aria-label="Circuit drawing area. Drag to draw parts, scroll to zoom, drag empty space to pan." />
-            <p className="stage__hint mh-micro">{bench ? HINTS[bench.tool] || (TYPES[bench.tool] ? `Drag between two grid points to place a ${TYPES[bench.tool].label.toLowerCase()}. The first point is the + side.` : '') : ''}</p>
+            <p className="stage__hint mh-micro">{bench ? HINTS[bench.tool] || (TYPES[bench.tool] ? (isPoint(bench.tool) ? `Click to place the ${TYPES[bench.tool].label.toLowerCase()}. Wire to its pins; R rotates it.` : `Drag between two grid points to place a ${TYPES[bench.tool].label.toLowerCase()}. The first point is the + side.`) : '') : ''}</p>
             <div className="stage__zoom">
               <Button size="sm" variant="ghost" disabled={!bench?.canUndo} title="Ctrl + Z" onClick={() => bench.undo()}>Undo</Button>
               <Button size="sm" variant="ghost" disabled={!bench?.canRedo} title="Ctrl + Y" onClick={() => bench.redo()}>Redo</Button>
@@ -374,7 +381,10 @@ function MissionPanel({ m, game, goalState, unlocked, onRestart, onLevel, onRepa
 /** Truth table for logic levels: what each input combination should give, and what the circuit gave. */
 function TruthTable({ m, truth, onTest, disabled }) {
   const { inputs, outputs } = m.logic, rows = combos(inputs.length);
+  // Sensor inputs show what they sense ("motion" / "still"); switch inputs and gate outputs show 1 / 0.
   const bit = (v) => (v ? '1' : '0');
+  const word = (j, v) => (m.logic.words?.[j] ? m.logic.words[j][v ? 1 : 0] : bit(v));
+  const outWord = (n, v) => (/^(L\d|BZ|RGB)/.test(n) ? (v ? 'on' : 'off') : bit(v));
   return (
     <div className="truth">
       <table className="truth__table">
@@ -384,18 +394,18 @@ function TruthTable({ m, truth, onTest, disabled }) {
             const want = m.logic.truth(combo), r = truth?.rows?.[i];
             return (
               <tr key={i} data-ok={r ? (r.ok ? 'yes' : 'no') : undefined}>
-                {combo.map((v, j) => <td key={j}>{bit(v)}</td>)}
-                {want.map((v, j) => <td key={`w${j}`}>{bit(v)}</td>)}
-                {outputs.map((n, j) => <td key={`g${j}`} className="truth__volts">{r ? `${r.got[j].toFixed(2)} V` : '–'}</td>)}
+                {combo.map((v, j) => <td key={j}>{word(j, v)}</td>)}
+                {want.map((v, j) => <td key={`w${j}`}>{outWord(outputs[j], v)}</td>)}
+                {outputs.map((n, j) => <td key={`g${j}`} className="truth__volts">{r ? r.got[j] : '–'}</td>)}
                 <td className="truth__mark">{r ? (r.ok ? '✓' : '✗') : ''}</td>
               </tr>
             );
           })}
         </tbody>
       </table>
-      <p className="mh-micro">HIGH means 3.0 V or more, LOW means 1.5 V or less. The inputs read 5 V when their switch is on.</p>
+      <p className="mh-micro">{m.logic.words ? 'The test sets each sensor both ways in turn. An output is on above 2 mA (a buzzer above 5 mA) and off below 0.5 mA; a meter reads HIGH at 3.0 V or more and LOW at 1.5 V or less.' : 'HIGH means 3.0 V or more, LOW means 1.5 V or less. The inputs read 5 V when their switch is on.'}</p>
       {truth?.problems?.map((p) => <p key={p} className="mission__fail">{p}</p>)}
-      <Button size="sm" variant="primary" disabled={disabled || truth?.running} onClick={onTest}>{truth?.running ? 'Testing…' : 'Test gate'}</Button>
+      <Button size="sm" variant="primary" disabled={disabled || truth?.running} onClick={onTest}>{truth?.running ? 'Testing…' : m.logic.words ? 'Test circuit' : 'Test gate'}</Button>
     </div>
   );
 }
@@ -463,7 +473,13 @@ function Inspector({ bench, sel, onRepaired }) {
           ? <NumField key={k} bench={bench} e={e} k={k} label={label} />
           : kind === 'sel'
             ? <Select key={k} label={label} disabled={e.locked} items={opts.map(([v, l]) => ({ value: v, label: l }))} value={e.props[k]} onValueChange={(v) => bench.setProp(e, k, v)} />
-            : <Switch key={k} checked={!!e.props[k]} onCheckedChange={(v) => (k === 'closed' ? bench.toggleSwitch(e) : bench.setProp(e, k, v))}>{label}</Switch>)}
+            : kind === 'range'
+              ? <Slider key={k} label={`${label} · ${Math.round(e.props[k])}${opts === undefined ? '' : ''}${FIELDS[e.type].find((f) => f[0] === k)[5] || ''}`} thumbLabel={label}
+                  min={FIELDS[e.type].find((f) => f[0] === k)[3]} max={FIELDS[e.type].find((f) => f[0] === k)[4]} value={e.props[k]} hideScale disabled={e.locked && !['motion', 'obstacle', 'touched', 'light', 'gas', 'moisture', 'distance', 'temp', 'hum', 'pos'].includes(k)}
+                  onValueChange={(v) => bench.setProp(e, k, v)} />
+              : <Switch key={k} checked={!!e.props[k]} onCheckedChange={(v) => (k === 'closed' ? bench.toggleSwitch(e) : bench.setProp(e, k, v))}>{label}</Switch>)}
+        {BLOCKS[e.type]?.hold && <Button size="sm" onPointerDown={() => bench.press(e, true)} onPointerUp={() => bench.press(e, false)} onPointerLeave={() => e.props[BLOCKS[e.type].hold] && bench.press(e, false)}>{e.props[BLOCKS[e.type].hold] ? 'Touching' : 'Hold to touch'}</Button>}
+        {BLOCKS[e.type]?.module && <p className="mh-micro">{e.failed ? 'Burned out.' : e.powered ? 'Powered.' : 'Not powered: wire VCC to + (3.3 to 5 V) and GND to −.'} {e.type === 'sonar' ? 'Hold TRIG high and ECHO pulses; its average voltage grows with distance.' : e.type === 'dht' ? 'DATA is digital: read it with a microcontroller in the Maker IDE.' : e.type === 'ir' || e.type === 'gas' ? 'Its digital output is active LOW: 0 V means detected.' : ''}</p>}
         {e.type !== 'wire' && <>
           <hr className="rule" />
           <div className="readouts">

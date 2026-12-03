@@ -10,6 +10,8 @@ src/
   App.jsx            Shell: header, mode tabs, Simulator and Missions panels, Settings, Inspector
   app.css            All layout and styling (Monohud provides the base components)
   engine.js          Simulator and Missions bench: parts, solver, canvas drawing, editing, undo
+  blocks.js          Multi-pin Simulator parts: potentiometer, 4-leg RGB LED, sensor modules
+  sound.js           Buzzer sound shared by both benches
   models.js          Device models shared by both solvers (diode/LED, transistor, LED colours)
   missions.js        The 50 levels, goal checks, truth-table test, endless levels
   projectFile.js     Saving and opening .cbench project files

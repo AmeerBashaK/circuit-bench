@@ -1,0 +1,172 @@
+// Multi-pin parts for the Simulator: a potentiometer, a 4-leg RGB LED and sensor modules.
+// Each block sits on one grid point (its first pin) with its other pins in a row to the right, like a breakout
+// board on a breadboard, and can be rotated in 90° steps like the transistor. A block says how to stamp itself into
+// the nodal solver, how to work out its state afterwards, how to draw its body, and how the player uses it.
+import { LEDC, dcalc, dlimit, dpar } from './models.js';
+
+/* ---------- sensor modules ---------- */
+// A module needs 2.7 to 5.5 V between VCC and GND, draws about 5 mA, and drives each output through 200 Ω
+// toward a fraction of its own supply. Over-voltage or a reversed supply heats it until it fails.
+const VS_MIN = 2.7, VS_MAX = 5.5, R_OUT = 200, R_LOAD = 1000;
+function moduleStamp(h, outs) {
+  const { e } = h, vcc = h.pin('VCC'), gnd = h.pin('GND');
+  const vs = h.vn(vcc) - h.vn(gnd);
+  h.sg(vcc, gnd, 1 / R_LOAD);
+  const conv = Math.abs(vs - (e.lastVs ?? vs)) < 1e-6; e.lastVs = vs;
+  e.powered = vs >= VS_MIN;
+  if (!e.powered) return conv;
+  for (const [name, frac, r = R_OUT] of outs(vs)) {
+    const o = h.pin(name), g = 1 / r;
+    h.sg(o, gnd, g); h.si(gnd, o, g * frac * vs); // Norton source: pushes the pin toward frac × supply
+  }
+  return conv;
+}
+function modulePost(h, label) {
+  const { e } = h, vs = h.vn(h.pin('VCC')) - h.vn(h.pin('GND'));
+  e.Vd = vs; e.I = vs / R_LOAD; e.P = vs * e.I;
+  const over = vs > VS_MAX ? vs / VS_MAX : vs < -0.5 ? 1 + (-vs) : 0;
+  e.stress = Math.max(vs / VS_MAX, 0); h.heat(over, 1.2);
+  if (e.heat >= 1) h.fail(vs < 0 ? `${e.name} burned out: its supply was wired backwards (${vs.toFixed(1)} V).` : `${e.name} burned out: ${vs.toFixed(1)} V on a ${label} rated for 5 V.`);
+}
+const mod = (o) => ({ module: true, box: o.box, ...o });
+
+export const BLOCKS = {
+  pot: {
+    label: 'Potentiometer', pre: 'RV', pins: [['1', 0, 0], ['W', 2, 0], ['3', 4, 0]], box: [-0.7, -2.8, 4.7, -0.7],
+    def: () => ({ R: 10000, pos: 50 }), dial: { key: 'pos', step: 5, min: 0, max: 100 },
+    fields: [['R', 'Track resistance', 'sel', [[1000, '1 kΩ'], [10000, '10 kΩ'], [100000, '100 kΩ']]], ['pos', 'Knob', 'range', 0, 100, '%']],
+    value: (e) => `${Math.round(e.props.pos)}%`,
+    input: (e, on) => { e.props.pos = on ? 100 : 0; },
+    // Like the Maker IDE: turning the knob up moves the wiper toward pin 1. Wire pin 1 to +, and up means brighter / higher.
+    sections: (e) => { const t = Math.min(1, Math.max(0, e.props.pos / 100)); return [Math.max(5, e.props.R * (1 - t)), Math.max(5, e.props.R * t)]; },
+    stamp(h) { const [r1, r2] = BLOCKS.pot.sections(h.e); h.sg(h.pin('1'), h.pin('W'), 1 / r1); h.sg(h.pin('W'), h.pin('3'), 1 / r2); return true; },
+    post(h) {
+      const { e } = h, [r1, r2] = BLOCKS.pot.sections(e), v1 = h.vn(h.pin('1')) - h.vn(h.pin('W')), v2 = h.vn(h.pin('W')) - h.vn(h.pin('3'));
+      e.I = v1 / r1; e.Vd = h.vn(h.pin('W')) - h.vn(h.pin('3')); e.P = v1 * v1 / r1 + v2 * v2 / r2;
+      e.stress = e.P / 0.25; h.heat(e.stress, 0.8);
+      if (e.heat >= 1) h.fail(`${e.name} burned out: ${(e.P * 1000).toFixed(0)} mW in a 0.25 W potentiometer. Its wiper was shorted across the supply.`);
+    },
+    draw(d) {
+      const { ctx, e } = d, cx = 2 * d.G, cy = -1.75 * d.G, a = Math.PI * (0.75 + 1.5 * e.props.pos / 100);
+      ctx.beginPath(); ctx.arc(cx, cy, 0.8 * d.G, 0, Math.PI * 2); ctx.stroke();
+      d.line(cx, cy, cx + Math.cos(a) * 0.7 * d.G, cy + Math.sin(a) * 0.7 * d.G);
+    },
+  },
+
+  rgb: {
+    label: 'RGB LED (4-leg)', pre: 'RGB', pins: [['R', 0, 0], ['−', 1, 0], ['G', 2, 0], ['B', 3, 0]], box: [-0.7, -2.8, 3.7, -0.7],
+    def: () => ({ Imax: 0.03 }), fields: [['Imax', 'Max current per colour', 'sel', [[0.02, '20 mA'], [0.03, '30 mA']]]],
+    channels: [['R', 'red'], ['G', 'green'], ['B', 'blue']],
+    value: (e) => (e.Ich ? e.Ich.map((i) => (i > 0.0005 ? Math.round(i * 1000) : 0)).join('/') + ' mA' : ''),
+    stamp(h) {
+      const { e } = h, k = h.pin('−'); e.vjc ||= [0, 0, 0]; let conv = true;
+      BLOCKS.rgb.channels.forEach(([pin, color], i) => {
+        const a = h.pin(pin), m = dpar(true, color), vraw = h.vn(a) - h.vn(k), v = dlimit(vraw, e.vjc[i], m); e.vjc[i] = v;
+        const [id, gd] = dcalc(v, m); h.sg(a, k, gd); h.si(a, k, id - gd * v);
+        if (Math.abs(v - vraw) > 1e-9) conv = false;
+      });
+      return conv;
+    },
+    post(h) {
+      const { e } = h, k = h.pin('−');
+      e.Ich = BLOCKS.rgb.channels.map(([pin, color]) => dcalc(h.vn(h.pin(pin)) - h.vn(k), dpar(true, color))[0]);
+      e.I = e.Ich[0] + e.Ich[1] + e.Ich[2]; e.Vd = Math.max(...BLOCKS.rgb.channels.map(([pin]) => h.vn(h.pin(pin)) - h.vn(k)));
+      e.P = e.I * e.Vd;
+      const worst = Math.max(...e.Ich.map((i) => Math.abs(i))) / e.props.Imax; e.stress = worst; h.heat(worst, 1.5);
+      if (e.heat >= 1) { const i = e.Ich.indexOf(Math.max(...e.Ich)); h.fail(`${e.name} burst: ${(e.Ich[i] * 1000).toFixed(0)} mA through its ${['red', 'green', 'blue'][i]} LED. Each colour needs its own resistor.`); }
+    },
+    // Perceived brightness: a gentle curve so a knob turned nearly down really looks nearly off.
+    color(e) { const b = (e.Ich || [0, 0, 0]).map((i) => Math.min(1, (Math.max(0, i) / 0.02) ** 1.5)); return { r: b[0], g: b[1], b: b[2], on: b.some((x) => x > 0.03) }; },
+    draw(d) {
+      const { ctx, e } = d, { r, g, b, on } = BLOCKS.rgb.color(e), cx = 1.5 * d.G, cy = -1.8 * d.G;
+      const col = `rgb(${Math.round(40 + 215 * r)},${Math.round(40 + 215 * g)},${Math.round(40 + 215 * b)})`;
+      if (on && !e.failed) { ctx.save(); ctx.shadowBlur = 0; const gr = ctx.createRadialGradient(cx, cy, 2, cx, cy, 44); gr.addColorStop(0, col); gr.addColorStop(1, 'rgba(0,0,0,0)'); ctx.globalAlpha = 0.9; ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(cx, cy, 44, 0, Math.PI * 2); ctx.fill(); ctx.restore(); }
+      ctx.beginPath(); ctx.arc(cx, cy, 0.75 * d.G, Math.PI, 0); ctx.lineTo(cx + 0.75 * d.G, cy + 0.6 * d.G); ctx.lineTo(cx - 0.75 * d.G, cy + 0.6 * d.G); ctx.closePath();
+      ctx.save(); ctx.fillStyle = e.failed ? '#151515' : on ? col : '#1c1c1c'; if (on && !e.failed) { ctx.shadowColor = col; ctx.shadowBlur = 20; } ctx.fill(); ctx.restore(); ctx.stroke();
+    },
+  },
+
+  pir: mod({
+    label: 'PIR motion sensor', pre: 'PIR', pins: [['VCC', 0, 0], ['OUT', 1, 0], ['GND', 2, 0]], box: [-0.7, -2.8, 2.7, -0.7],
+    def: () => ({ motion: false }), fields: [['motion', 'Motion in front', 'chk']], click: 'motion',
+    value: (e) => (e.props.motion ? 'MOTION' : 'STILL'), input: (e, on) => { e.props.motion = !!on; },
+    stamp: (h) => moduleStamp(h, () => [['OUT', h.e.props.motion ? 1 : 0]]), post: (h) => modulePost(h, 'PIR sensor'),
+    draw(d) { const { ctx } = d, cx = d.G, cy = -1.75 * d.G; ctx.beginPath(); ctx.arc(cx, cy, 0.7 * d.G, Math.PI, 0); ctx.closePath(); ctx.save(); ctx.fillStyle = d.active ? 'rgba(255,255,255,.25)' : '#161616'; ctx.fill(); ctx.restore(); ctx.stroke(); },
+  }),
+  sonar: mod({
+    label: 'Ultrasonic sensor (HC-SR04)', pre: 'US', pins: [['VCC', 0, 0], ['TRIG', 1, 0], ['ECHO', 2, 0], ['GND', 3, 0]], box: [-0.7, -2.8, 3.7, -0.7],
+    def: () => ({ distance: 42 }), dial: { key: 'distance', step: 5, min: 2, max: 400 }, fields: [['distance', 'Object distance', 'range', 2, 400, ' cm']],
+    value: (e) => `${Math.round(e.props.distance)} cm`, input: (e, on) => { e.props.distance = on ? 350 : 10; },
+    // Without a microcontroller: hold TRIG high and ECHO pulses continuously. Its pulse gets longer with distance,
+    // so a meter on ECHO reads the average: about 1.25 V per metre on a 5 V supply.
+    stamp: (h) => {
+      const trig = h.pin('TRIG'), gnd = h.pin('GND'); h.sg(trig, gnd, 1 / 10000);
+      const on = h.vn(trig) - h.vn(gnd) > 2;
+      return moduleStamp(h, () => [['ECHO', on ? Math.min(1, h.e.props.distance / 400) : 0]]);
+    },
+    post: (h) => modulePost(h, 'ultrasonic sensor'),
+    draw(d) { const { ctx } = d; for (const x of [0.9, 2.1]) { ctx.beginPath(); ctx.arc(x * d.G, -1.75 * d.G, 0.55 * d.G, 0, Math.PI * 2); ctx.stroke(); } },
+  }),
+  soil: mod({
+    label: 'Soil moisture sensor', pre: 'SOIL', pins: [['AOUT', 0, 0], ['VCC', 1, 0], ['GND', 2, 0]], box: [-0.7, -2.8, 2.7, -0.7],
+    def: () => ({ moisture: 55 }), dial: { key: 'moisture', step: 2, min: 0, max: 100 }, fields: [['moisture', 'Soil wetness', 'range', 0, 100, '%']],
+    value: (e) => `${Math.round(e.props.moisture)}% WET`, input: (e, on) => { e.props.moisture = on ? 100 : 10; },
+    // Capacitive probe: the output falls as the soil gets wetter.
+    stamp: (h) => moduleStamp(h, () => [['AOUT', 0.806 - h.e.props.moisture * 0.00513, 10000]]), post: (h) => modulePost(h, 'soil sensor'),
+    draw(d) { const { ctx, e } = d; ctx.save(); ctx.fillStyle = 'rgba(90,169,255,.35)'; const hgt = 1.4 * d.G * e.props.moisture / 100; ctx.fillRect(0.5 * d.G, -1.05 * d.G - hgt, 1 * d.G, hgt); ctx.restore(); ctx.strokeRect(0.5 * d.G, -2.45 * d.G, 1 * d.G, 1.4 * d.G); },
+  }),
+  ldr: mod({
+    label: 'Light sensor module', pre: 'LS', pins: [['VCC', 0, 0], ['GND', 1, 0], ['AOUT', 2, 0]], box: [-0.7, -2.8, 2.7, -0.7],
+    def: () => ({ light: 70 }), dial: { key: 'light', step: 2, min: 0, max: 100 }, fields: [['light', 'Ambient light', 'range', 0, 100, '%']],
+    value: (e) => `${Math.round(e.props.light)}% LIGHT`, input: (e, on) => { e.props.light = on ? 90 : 5; },
+    stamp: (h) => moduleStamp(h, () => [['AOUT', h.e.props.light / 100, 10000]]), post: (h) => modulePost(h, 'light sensor'),
+    draw(d) { const { ctx, e } = d; ctx.beginPath(); ctx.arc(d.G, -1.75 * d.G, 0.6 * d.G, 0, Math.PI * 2); ctx.save(); ctx.fillStyle = `rgba(255,220,120,${0.1 + 0.6 * e.props.light / 100})`; ctx.fill(); ctx.restore(); ctx.stroke(); },
+  }),
+  ir: mod({
+    label: 'IR obstacle sensor', pre: 'IR', pins: [['OUT', 0, 0], ['GND', 1, 0], ['VCC', 2, 0]], box: [-0.7, -2.8, 2.7, -0.7],
+    def: () => ({ obstacle: false }), fields: [['obstacle', 'Object in front', 'chk']], click: 'obstacle',
+    value: (e) => (e.props.obstacle ? 'OBJECT' : 'CLEAR'), input: (e, on) => { e.props.obstacle = !!on; },
+    // Active LOW, like the real FC-51: OUT drops to 0 V when something is in front.
+    // Its comparator chip drives OUT hard (about 50 Ω), so it can sink an LED or buzzer and still read LOW.
+    stamp: (h) => moduleStamp(h, () => [['OUT', h.e.props.obstacle ? 0 : 1, 50]]), post: (h) => modulePost(h, 'IR sensor'),
+    draw(d) { const { ctx } = d; for (const x of [0.6, 1.4]) { ctx.beginPath(); ctx.arc(x * d.G, -1.75 * d.G, 0.35 * d.G, 0, Math.PI * 2); ctx.stroke(); } },
+  }),
+  touch: mod({
+    label: 'Touch sensor (TTP223)', pre: 'TS', pins: [['VCC', 0, 0], ['SIG', 1, 0], ['GND', 2, 0]], box: [-0.7, -2.8, 2.7, -0.7],
+    def: () => ({ touched: false }), fields: [], hold: 'touched',
+    value: (e) => (e.props.touched ? 'TOUCHED' : 'IDLE'), input: (e, on) => { e.props.touched = !!on; },
+    stamp: (h) => moduleStamp(h, () => [['SIG', h.e.props.touched ? 1 : 0]]), post: (h) => modulePost(h, 'touch sensor'),
+    draw(d) { const { ctx } = d; ctx.beginPath(); ctx.arc(d.G, -1.75 * d.G, 0.6 * d.G, 0, Math.PI * 2); ctx.stroke(); ctx.beginPath(); ctx.arc(d.G, -1.75 * d.G, 0.3 * d.G, 0, Math.PI * 2); ctx.stroke(); },
+  }),
+  gas: mod({
+    label: 'Gas sensor (MQ-2)', pre: 'GAS', pins: [['VCC', 0, 0], ['GND', 1, 0], ['DO', 2, 0], ['AO', 3, 0]], box: [-0.7, -2.8, 3.7, -0.7],
+    def: () => ({ gas: 5, threshold: 40 }), dial: { key: 'gas', step: 2, min: 0, max: 100 },
+    fields: [['gas', 'Gas or smoke in the air', 'range', 0, 100, '%'], ['threshold', 'Alarm level (onboard knob)', 'range', 5, 95, '%']],
+    value: (e) => `${Math.round(e.props.gas)}% GAS`, input: (e, on) => { e.props.gas = on ? 80 : 5; },
+    // AO rises with the gas level; DO is active LOW: it drops to 0 V once the gas passes the onboard alarm level.
+    stamp: (h) => moduleStamp(h, () => [['AO', 0.05 + 0.9 * h.e.props.gas / 100, 1000], ['DO', h.e.props.gas >= h.e.props.threshold ? 0 : 1, 50]]),
+    post: (h) => modulePost(h, 'gas sensor'),
+    draw(d) { const { ctx } = d; ctx.beginPath(); ctx.arc(1.5 * d.G, -1.75 * d.G, 0.65 * d.G, 0, Math.PI * 2); ctx.stroke(); for (let i = -1; i <= 1; i++) d.line((1.5 + i * 0.3) * d.G, -2.25 * d.G, (1.5 + i * 0.3) * d.G, -1.25 * d.G); },
+  }),
+  dht: mod({
+    label: 'DHT11 temperature + humidity', pre: 'DHT', pins: [['VCC', 0, 0], ['DATA', 1, 0], ['GND', 2, 0]], box: [-0.7, -2.8, 2.7, -0.7],
+    def: () => ({ temp: 28, hum: 65 }), dial: { key: 'temp', step: 1, min: 0, max: 50 },
+    fields: [['temp', 'Temperature', 'range', 0, 50, ' °C'], ['hum', 'Humidity', 'range', 20, 90, '%']],
+    value: (e) => `${Math.round(e.props.temp)}°C ${Math.round(e.props.hum)}%`, input: (e, on) => { e.props.temp = on ? 40 : 20; },
+    // DATA is a digital line: it only idles HIGH through the module's pull-up. Reading it needs a microcontroller.
+    stamp: (h) => { const r = moduleStamp(h, () => []); if (h.e.powered) h.sg(h.pin('DATA'), h.pin('VCC'), 1 / 10000); return r; },
+    post: (h) => modulePost(h, 'DHT11'),
+    draw(d) { const { ctx } = d; ctx.strokeRect(0.45 * d.G, -2.45 * d.G, 1.1 * d.G, 1.4 * d.G); for (let i = 1; i < 4; i++) d.line(0.45 * d.G, (-2.45 + i * 0.35) * d.G, 1.55 * d.G, (-2.45 + i * 0.35) * d.G); },
+  }),
+};
+
+/** What a sensor input means when a truth test switches it on or off (shown in truth tables). */
+export const INPUT_WORDS = {
+  switch: ['open', 'closed'], button: ['up', 'pressed'], pir: ['still', 'motion'], touch: ['idle', 'touched'], ir: ['clear', 'object'],
+  gas: ['clean', 'gas'], ldr: ['dark', 'bright'], photo: ['dark', 'bright'], soil: ['dry', 'wet'], sonar: ['near', 'far'],
+  ntc: ['cold', 'hot'], pot: ['0%', '100%'], dht: ['20°C', '40°C'],
+};
+
+/** Resistance of the bare photoresistor and thermistor parts (two-ended, in the toolbar). */
+export const photoR = (light) => 200000 * 0.0025 ** (Math.min(100, Math.max(0, light)) / 100); // dark 200 kΩ … bright 500 Ω
+export const ntcR = (temp) => 10000 * Math.exp(3950 * (1 / (temp + 273.15) - 1 / 298.15)); // 10 kΩ at 25 °C

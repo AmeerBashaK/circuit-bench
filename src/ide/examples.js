@@ -352,6 +352,117 @@ void loop() {
   }
 }
 ` },
+  gas: { name: 'Gas alarm (MQ-2)', parts: ['gas', 'led'], code: `// The MQ-2 gives two readings: AO rises with the gas level,
+// and DO drops LOW once the gas passes the alarm level set on its knob.
+#define GAS_DO {{GAS_D}}
+#define GAS_AO {{GAS_A}}
+#define LED_PIN {{LED}}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(GAS_DO, INPUT);
+  pinMode(LED_PIN, OUTPUT);
+  Serial.println("Scroll on the gas sensor to add gas.");
+}
+
+void loop() {
+  int level = analogRead(GAS_AO);
+  bool alarm = digitalRead(GAS_DO) == LOW;
+  digitalWrite(LED_PIN, alarm ? HIGH : LOW);
+  Serial.print("Gas level: ");
+  Serial.print(level);
+  Serial.println(alarm ? "   ALARM" : "");
+  delay(500);
+}
+` },
+  touch: { name: 'Touch lamp (TTP223)', parts: ['touch', 'led'], code: `// Each tap on the touch pad switches the lamp on or off.
+#define TOUCH_PIN {{TOUCH}}
+#define LED_PIN {{LED}}
+
+bool lampOn = false;
+bool wasTouched = false;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(TOUCH_PIN, INPUT);
+  pinMode(LED_PIN, OUTPUT);
+  Serial.println("Hold the mouse on the touch pad to tap it.");
+}
+
+void loop() {
+  bool touched = digitalRead(TOUCH_PIN) == HIGH;
+  if (touched && !wasTouched) {
+    lampOn = !lampOn;
+    digitalWrite(LED_PIN, lampOn ? HIGH : LOW);
+    Serial.println(lampOn ? "Lamp ON" : "Lamp OFF");
+  }
+  wasTouched = touched;
+  delay(30);
+}
+` },
+  rgbButtons: { name: 'RGB LED (4-leg): a button toggles each colour', parts: [], rgb: 'buttons', code: `// Three buttons, one per colour. Each press switches that colour on or off,
+// so you can mix red, green, blue, yellow, cyan, magenta and white.
+const int LEDS[3] = { {{RGB_R}}, {{RGB_G}}, {{RGB_B}} };
+const int BTNS[3] = { {{BTN_R}}, {{BTN_G}}, {{BTN_B}} };
+bool lit[3] = { false, false, false };
+bool wasDown[3] = { false, false, false };
+
+void setup() {
+  Serial.begin(115200);
+  for (int i = 0; i < 3; i++) {
+    pinMode(LEDS[i], OUTPUT);
+    pinMode(BTNS[i], INPUT_PULLUP);
+  }
+  Serial.println("Press the buttons to mix colours.");
+}
+
+void loop() {
+  for (int i = 0; i < 3; i++) {
+    bool down = digitalRead(BTNS[i]) == LOW;
+    if (down && !wasDown[i]) {
+      lit[i] = !lit[i];
+      digitalWrite(LEDS[i], lit[i] ? HIGH : LOW);
+      Serial.print("R G B: ");
+      Serial.print(lit[0]);
+      Serial.print(" ");
+      Serial.print(lit[1]);
+      Serial.print(" ");
+      Serial.println(lit[2]);
+    }
+    wasDown[i] = down;
+  }
+  delay(20);
+}
+` },
+  rgbKnobs: { name: 'RGB LED (4-leg): knobs mix every shade', parts: [], rgb: 'knobs', code: `// Three knobs set the brightness of red, green and blue with PWM,
+// so every shade in between is possible.
+const int LEDS[3] = { {{RGB_R}}, {{RGB_G}}, {{RGB_B}} };
+const int KNOBS[3] = { {{POT_R}}, {{POT_G}}, {{POT_B}} };
+
+void setup() {
+  Serial.begin(115200);
+  for (int i = 0; i < 3; i++) {
+    pinMode(LEDS[i], OUTPUT);
+  }
+  Serial.println("Scroll on the knobs to mix a colour.");
+}
+
+void loop() {
+  int duty[3];
+  for (int i = 0; i < 3; i++) {
+    int raw = analogRead(KNOBS[i]);
+    duty[i] = map(raw, 0, {{ADCMAX}}, 0, 255);
+    analogWrite(LEDS[i], duty[i]);
+  }
+  Serial.print("R ");
+  Serial.print(duty[0]);
+  Serial.print("  G ");
+  Serial.print(duty[1]);
+  Serial.print("  B ");
+  Serial.println(duty[2]);
+  delay(300);
+}
+` },
   echo: { name: 'Serial echo (type below)', parts: [], code: `void setup() {
   Serial.begin(115200);
   pinMode(LED_BUILTIN, OUTPUT);

@@ -21,9 +21,11 @@ export function createCircuit({ get, onFail, onWarn }) {
   // trips instead when it draws far too much current, like a USB polyfuse, and retries a moment later.
   let tripUntil = 0, lastTrip = -1e9, tripReported = false, tripAmps = 0, tripHeat = 0;
   const TRIP_AMPS = 2;
-  const S = (id) => { if (!st.has(id)) st.set(id, { heat: 0, failed: false, vj: 0, vj2: 0, vbe: 0, vbc: 0, vc: 0, I: 0, P: 0, Ib: 0, Ic: 0, Vd: 0 }); return st.get(id); };
+  const S = (id) => { if (!st.has(id)) st.set(id, { heat: 0, failed: false, vj: 0, vj2: 0, vj3: 0, vbe: 0, vbc: 0, vc: 0, I: 0, P: 0, Ib: 0, Ic: 0, Vd: 0 }); return st.get(id); };
 
+  let tick = 0; // counts solves; PWM pins switch fully on and off across a 10-step cycle
   function solve() {
+    tick++;
     const now = performance.now(), dt = Math.max(1e-4, Math.min(0.05, (now - last) / 1000)); last = now;
     const { layout, nl, env, pins = {} } = get();
     const B = BOARDS[layout.board], board = nl.board;
@@ -65,7 +67,8 @@ export function createCircuit({ get, onFail, onWarn }) {
     for (const [g, s] of Object.entries(shorted ? {} : pins)) {
       // A pin wired straight to GND sits on the ground node (a = -1); it still sources current there.
       const a = gpioNode[g]; if (a == null || dead.has(+g)) continue;
-      if (s.mode === 'OUTPUT') { const lv = s.pwm != null ? (B.logic * s.pwm) / 255 : s.value ? B.logic : 0; gpioLevel[g] = lv; sources.push([a, lv, R_GPIO]); }
+      // PWM is a pin switching fully on and off, not a lower voltage: an LED on 50% PWM is half-bright, not dark.
+      if (s.mode === 'OUTPUT') { const lv = s.pwm != null ? ((tick % 10) + 0.5 < (s.pwm / 255) * 10 ? B.logic : 0) : s.value ? B.logic : 0; gpioLevel[g] = lv; sources.push([a, lv, R_GPIO]); }
       else if (s.mode === 'INPUT_PULLUP') sources.push([a, B.logic, R_PULL]);
       else if (s.mode === 'INPUT_PULLDOWN') sources.push([a, 0, R_PULL]);
     }
@@ -78,6 +81,9 @@ export function createCircuit({ get, onFail, onWarn }) {
         case 'sonar': sources.push([k('ECHO'), 0, R_MODULE]); break;
         case 'soil': sources.push([k('AOUT'), (0.806 - (e.moisture ?? 55) * 0.00513) * v, R_SENSOR]); break;
         case 'ldr': sources.push([k('AOUT'), ((e.light ?? 70) / 100) * v, R_SENSOR]); break;
+        // MQ-2: AO rises with the gas level; DO is active LOW once the gas passes the onboard alarm level.
+        case 'gas': sources.push([k('AO'), (0.05 + 0.9 * (e.gas ?? 5) / 100) * v, 1000]); sources.push([k('DO'), (e.gas ?? 5) >= (e.threshold ?? 40) ? 0 : v, R_MODULE]); break;
+        case 'touch': sources.push([k('SIG'), e.touched ? v : 0, R_MODULE]); break;
         case 'dht': sources.push([k('DATA'), v, 10000]); break; // the module's pull-up on DATA
       }
     }
@@ -105,6 +111,7 @@ export function createCircuit({ get, onFail, onWarn }) {
           case 'ledc': diode(el.k('A'), el.k('K'), true, pr.color); break;
           case 'diode': diode(el.k('A'), el.k('K'), false); break;
           case 'ledmod': sg(el.a, el.m, 1 / 220); diode(el.m, el.b, true, 'red'); break;
+          case 'rgbc': diode(el.k('R'), el.k('−'), true, 'red', 'vj'); diode(el.k('G'), el.k('−'), true, 'green', 'vj2'); diode(el.k('B'), el.k('−'), true, 'blue', 'vj3'); break;
           case 'relay': {
             // The module's driver transistor loads IN lightly; the coil draws about 70 mA while it is on.
             sg(el.k('IN'), el.k('GND'), 1 / 4700);
@@ -181,6 +188,12 @@ export function createCircuit({ get, onFail, onWarn }) {
           if (s.heat >= 1) fail(el.o, `burst: ${fmtA(s.I)} through ${el.type === 'ledc' ? 'an LED' : 'a diode'} rated for ${fmtA(pr.Imax)}. Add a resistor in series.`);
           break;
         }
+        case 'rgbc': {
+          s.Ich = [['R', 'red'], ['G', 'green'], ['B', 'blue']].map(([pn, c]) => dcalc(pd(el.k(pn), el.k('−')), dpar(true, c))[0]);
+          s.I = s.Ich[0] + s.Ich[1] + s.Ich[2]; const worst = Math.max(...s.Ich) / pr.Imax; heat(worst, 1.5);
+          if (s.heat >= 1) { const i = s.Ich.indexOf(Math.max(...s.Ich)); fail(el.o, `burst: ${fmtA(s.Ich[i])} through its ${['red', 'green', 'blue'][i]} LED. Each colour needs its own resistor.`); }
+          break;
+        }
         case 'ledmod': { const v = vn(el.m) - vn(el.b); s.Vd = v; s.I = dcalc(v, dpar(true, 'red'))[0]; break; }
         case 'relay': { const p = partOf.get(el.o.id); s.on = !!p?.powered && vn(el.k('IN')) - vn(el.k('GND')) > Math.max(1.5, p.volts * 0.4); break; }
         case 'lamp': { s.I = (vn(el.k('L1')) - vn(el.k('L2')) - 12) / 48; s.P = s.I * s.I * 48; break; }
@@ -196,6 +209,9 @@ export function createCircuit({ get, onFail, onWarn }) {
         default: break;
       }
       s.name = name;
+      // Smoothed currents for drawing, so PWM shows as steady brightness instead of flicker.
+      s.Iavg = s.Iavg == null ? s.I : s.Iavg + (s.I - s.Iavg) * 0.2;
+      if (s.Ich) s.IchAvg = (s.IchAvg || s.Ich).map((v, i) => v + (s.Ich[i] - v) * 0.2);
     }
     // The trip builds up like a fuse heating, so a capacitor's charging rush or a part popping does not trip it.
     let supply = 0; for (const [a, volts] of powerNodes) supply = Math.max(supply, (volts - vn(a)) / R_PWR);

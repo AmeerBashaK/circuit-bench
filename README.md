@@ -10,26 +10,27 @@ The original single-file version of the simulator is on the `main` branch. This 
 
 ### Simulator
 
-An open, infinite bench for building any circuit from wires, resistors, capacitors, diodes, LEDs, NPN and PNP transistors, switches, push buttons, and DC and AC sources.
+An open, infinite bench for building any circuit from wires, resistors, capacitors, diodes, LEDs, NPN and PNP transistors, switches, push buttons, buzzers, potentiometers, a 4-leg RGB LED, and DC and AC sources. The **More parts** menu adds a photoresistor, a thermistor and sensor modules (PIR motion, ultrasonic, IR obstacle, touch, MQ-2 gas, light, soil moisture and DHT11). They work with nothing but a battery, so a sensor can switch an LED or a buzzer directly or through a transistor.
 
 - Current flows along the wires as moving dots, LEDs glow with their real brightness, and capacitors charge and discharge.
 - Overloaded parts fail with their own effect: LEDs and diodes burst, capacitors explode, resistors burn, transistors crack.
 - Select any part to see its voltage and current on the probe plot, its health bar and its load against its rating.
-- Load an example circuit, or save your circuit to a `.cbench` file and open it again later.
+- Load an example circuit, or save your circuit to a `.cbench` file and open it again later. Examples include an RGB LED you switch colour by colour or mix with three knobs, and sensor demos.
+- Buzzers really beep (you can mute them in Settings).
 
 ### Missions
 
-Fifty hand-made levels in six chapters that teach electronics one idea at a time, from closing your first loop to building a full adder out of transistors and diodes. Most levels set goals that must hold for a few seconds (an LED between 12 and 18 mA, a capacitor charged above 8 V). Logic levels are checked with a truth table: press **Test gate** and every input combination is tried in turn.
+A hundred hand-made levels in twelve chapters. The first fifty teach electronics one idea at a time, from closing your first loop to building a full adder out of transistors and diodes. The next fifty teach sensors: powering a module, reading digital and analog sensors, active-LOW outputs, switching loads with transistors, combining sensors with logic, the RGB LED, and finished projects such as a smart night lamp, a parking sensor and a home security alarm. Most levels set goals that must hold for a few seconds (an LED between 12 and 18 mA, a capacitor charged above 8 V). Logic and sensor levels are checked with a truth table: press **Test gate** (or **Test circuit**) and every input combination, or every sensor state, is tried in turn.
 
-Levels open in order, so nobody can skip ahead. You can replay any level you have cleared, keep tinkering after clearing one, and repair burned parts without restarting. After level 50, endless generated levels keep getting tighter. See [docs/MISSIONS.md](docs/MISSIONS.md) for the full list.
+Levels open in order, so nobody can skip ahead. You can replay any level you have cleared, keep tinkering after clearing one, and repair burned parts without restarting. After level 100, endless generated levels keep getting tighter. See [docs/MISSIONS.md](docs/MISSIONS.md) for the full list.
 
 ### Maker IDE
 
 A microcontroller bench with a code editor, a serial monitor and a wiring bench.
 
 - **Boards:** ESP32 DevKit V1 (30 pin), ESP32-C3 SuperMini, ESP32-S3 SuperMini, Arduino Uno R3, Arduino Mega 2560 and Raspberry Pi Pico.
-- **Modules:** PIR motion sensor (HC-SR501), ultrasonic sensor (HC-SR04), soil moisture sensor, light sensor (LDR), IR obstacle sensor (FC-51), DHT11 temperature and humidity sensor, SSD1306 OLED display, LED with resistor, RGB LED, 7-segment display, SG90 servo, relay module, and a lamp with its own 12 V battery.
-- **Components:** resistor, LED, diode, capacitor, NPN transistor, push button, slide switch, potentiometer and buzzer. These are solved electrically, so a missing resistor really does burn an LED or damage a pin.
+- **Modules:** PIR motion sensor (HC-SR501), ultrasonic sensor (HC-SR04), soil moisture sensor, light sensor (LDR), IR obstacle sensor (FC-51), MQ-2 gas sensor, TTP223 touch sensor, DHT11 temperature and humidity sensor, SSD1306 OLED display, LED with resistor, RGB LED, 7-segment display, SG90 servo, relay module, and a lamp with its own 12 V battery.
+- **Components:** resistor, LED, 4-leg RGB LED (common cathode), diode, capacitor, NPN transistor, push button, slide switch, potentiometer and buzzer. These are solved electrically, so a missing resistor really does burn an LED or damage a pin.
 - **Code:** write an Arduino-style sketch (`setup()` and `loop()`, `pinMode`, `digitalWrite`, `analogRead`, `Serial`, the SSD1306, Servo and DHT libraries) and press **Upload & run**. The editor colours each kind of code element, and a checker points to the exact line of a mistake in plain words, such as "Line 12: missing ; at the end of the line."
 - **Wiring:** drag from pin to pin. Wires route themselves with straight lines and right-angle turns and never run on top of each other.
 - **Examples:** every example sketch sets up the circuit it needs on the bench, wired to the pins the code uses.
@@ -42,8 +43,8 @@ Select a part first, then use it:
 
 - click a selected switch or slide switch to flip it
 - hold a selected push button to press it
-- click a selected PIR sensor to wave a hand in front of it, or a selected IR sensor to put an object in front
-- scroll on a selected knob or sensor (potentiometer, light, soil, distance, temperature) to turn it. Shift + scroll changes the DHT11's humidity.
+- click a selected PIR sensor to wave a hand in front of it, or a selected IR sensor to put an object in front; hold a selected touch sensor to touch it
+- scroll on a selected knob or sensor (potentiometer, light, soil, distance, gas, temperature) to turn it. Shift + scroll changes the DHT11's humidity.
 
 ## Controls
 
@@ -91,5 +92,5 @@ In the Maker IDE, the sketch is translated from Arduino C++ into JavaScript in t
 ## Documentation
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code is organised, how each part works, and how to add parts, boards, levels and examples
-- [docs/MISSIONS.md](docs/MISSIONS.md): all 50 levels, what each one teaches and how levels are checked
+- [docs/MISSIONS.md](docs/MISSIONS.md): all 100 levels, what each one teaches and how levels are checked
 - [docs/BUILDING.md](docs/BUILDING.md): building the website, the Windows EXE and the Android APK, and hosting on GitHub Pages

@@ -14,6 +14,7 @@ html, body, #root { height: 100%; margin: 0; background: oklch(0.08 0 0); }
 /* Toolbar */
 .bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 6px 8px; border-block: 1px solid color-mix(in oklch, var(--mh-line) 40%, transparent); }
 .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.tools__more { min-width: 170px; }
 .tools__sep { width: 1px; align-self: stretch; margin: 2px 6px; background: color-mix(in oklch, var(--mh-line) 50%, transparent); }
 .run { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .run .mh-field { min-width: 140px; }

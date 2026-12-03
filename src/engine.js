@@ -3,6 +3,8 @@
 
 import { touchUI } from './platform.js';
 import { LEDC, VT, QVC, dcalc, dlimit, dpar as diodeParams, pnj, qcalc } from './models.js';
+import { BLOCKS, INPUT_WORDS, ntcR, photoR } from './blocks.js';
+import { buzz, silence } from './sound.js';
 
 export { LEDC };
 export const G = 20, LW = 900, LH = 540;
@@ -20,8 +22,16 @@ export const TYPES = {
   ac: { label: 'AC source', pre: 'V', min: 2, def: () => ({ V: 10, f: 2, r: 0.2 }) },
   switch: { label: 'Switch', pre: 'S', min: 2, def: () => ({ closed: true }) },
   button: { label: 'Push button', pre: 'PB', min: 2, def: () => ({ pressed: false }) },
+  buzzer: { label: 'Buzzer', pre: 'BZ', min: 2, def: () => ({}) },
+  photo: { label: 'Photoresistor (LDR)', pre: 'LDR', min: 2, def: () => ({ light: 70 }) },
+  ntc: { label: 'Thermistor (NTC)', pre: 'TH', min: 2, def: () => ({ temp: 25 }) },
 };
-export const TWO = ['wire', 'resistor', 'capacitor', 'diode', 'led', 'dc', 'ac', 'switch', 'button'];
+// Multi-pin parts (potentiometer, RGB LED, sensor modules) live in blocks.js.
+for (const [k, b] of Object.entries(BLOCKS)) TYPES[k] = { label: b.label, pre: b.pre, def: b.def, block: true };
+/** Parts placed on one grid point with fixed pins (transistor and blocks), rather than stretched between two. */
+export const isPoint = (type) => type === 'bjt' || !!BLOCKS[type];
+export { BLOCKS, INPUT_WORDS };
+export const TWO = ['wire', 'resistor', 'capacitor', 'diode', 'led', 'dc', 'ac', 'switch', 'button', 'buzzer', 'photo', 'ntc'];
 export const FIELDS = {
   resistor: [['R', 'Resistance (Ω)', 'num'], ['P', 'Power rating', 'sel', [[0.125, '0.125 W'], [0.25, '0.25 W'], [0.5, '0.5 W'], [1, '1 W'], [2, '2 W'], [5, '5 W']]]],
   capacitor: [['C', 'Capacitance (µF)', 'num'], ['Vmax', 'Voltage rating', 'sel', [[6.3, '6.3 V'], [10, '10 V'], [16, '16 V'], [25, '25 V'], [50, '50 V'], [100, '100 V']]], ['polar', 'Polarized', 'chk']],
@@ -31,7 +41,17 @@ export const FIELDS = {
   dc: [['V', 'Voltage (V)', 'num'], ['r', 'Internal resistance (Ω)', 'num']],
   ac: [['V', 'Peak voltage (V)', 'num'], ['f', 'Frequency (Hz)', 'num'], ['r', 'Internal resistance (Ω)', 'num']],
   switch: [['closed', 'Closed', 'chk']],
+  photo: [['light', 'Light falling on it', 'range', 0, 100, '%']],
+  ntc: [['temp', 'Temperature', 'range', -10, 80, ' °C']],
 };
+for (const [k, b] of Object.entries(BLOCKS)) FIELDS[k] = b.fields || [];
+/** Parts that turn with the scroll wheel once selected: [prop, step, min, max]. */
+const DIALS = { photo: ['light', 2, 0, 100], ntc: ['temp', 1, -10, 80] };
+for (const [k, b] of Object.entries(BLOCKS)) if (b.dial) DIALS[k] = [b.dial.key, b.dial.step, b.dial.min, b.dial.max];
+/** Extra parts offered from the "More parts" menu rather than the toolbar. */
+export const MORE_PARTS = [['buzzer', 'Buzzer'], ['photo', 'Photoresistor (LDR)'], ['ntc', 'Thermistor (NTC)'], ['pot', 'Potentiometer'], ['rgb', 'RGB LED (4-leg)'],
+  null, ['pir', 'PIR motion sensor'], ['sonar', 'Ultrasonic sensor'], ['ir', 'IR obstacle sensor'], ['touch', 'Touch sensor'], ['gas', 'Gas sensor (MQ-2)'],
+  ['ldr', 'Light sensor module'], ['soil', 'Soil moisture sensor'], ['dht', 'DHT11 temp + humidity']];
 export const TOOLS = [
   ['select', 'Select', 'Q'], ...(touchUI ? [['pan', 'Pan', 'H']] : []), ['delete', 'Delete', 'X'], null,
   ['wire', 'Wire', '1'], ['resistor', 'Resistor', '2'], ['capacitor', 'Capacitor', '3'], ['diode', 'Diode', '4'],
@@ -56,7 +76,11 @@ export function valueText(e) {
     case 'switch': return p.closed ? 'closed' : 'open';
     case 'button': return p.pressed ? 'pressed' : 'released';
     case 'bjt': return p.pnp ? 'PNP' : 'NPN';
+    case 'buzzer': return e.I > 0.005 ? 'BEEP' : '';
+    case 'photo': return `${Math.round(p.light)}% light`;
+    case 'ntc': return `${Math.round(p.temp)}°C`;
   }
+  if (BLOCKS[e.type]) return BLOCKS[e.type].value(e);
   return '';
 }
 export const partV = (e) => (e.type === 'bjt' ? e.Vce || 0 : e.type === 'capacitor' ? e.vc : e.Vd || 0);
@@ -82,14 +106,44 @@ export const EXAMPLES = {
   ac: { name: 'AC rectifier', build(add) {
     add('ac', P(4, 6), P(4, 18), { V: 10, f: 1 }); add('diode', P(4, 6), P(12, 6)); add('capacitor', P(12, 6), P(12, 18), { C: 470, Vmax: 25 }); add('wire', P(12, 6), P(22, 6));
     add('resistor', P(22, 6), P(22, 12), { R: 1000 }); add('led', P(22, 12), P(22, 18), { color: 'blue' }); add('wire', P(22, 18), P(4, 18)); } },
+  rgbSwitch: { name: 'RGB LED: switch each colour', build(add) { rgbBench(add, (add, x, i) => add('switch', P(x, 0), P(x, 4), { closed: i !== 2 }), 220); } },
+  rgbKnob: { name: 'RGB LED: knob for each colour (every shade)', build(add) { rgbBench(add, (add, x, i) => { add('pot', P(x - 2, 4), 0, { R: 1000, pos: [100, 60, 0][i] }); add('wire', P(x - 2, 0), P(x - 2, 4)); }, 150); } },
+  pir: { name: 'Sensor: motion light (PIR)', build(add) {
+    sensorBench(add, 'pir', 6); add('resistor', P(7, 6), P(7, 9), { R: 220 }); add('led', P(7, 9), P(7, 12), { color: 'yellow' }); } },
+  night: { name: 'Sensor: night light (photoresistor + transistor)', build(add) {
+    add('dc', P(0, 0), P(0, 12), { V: 5 }); add('wire', P(0, 0), P(20, 0)); add('wire', P(0, 12), P(20, 12));
+    // Dark: the photoresistor's resistance rises, the middle point rises, and the transistor turns the LED on.
+    add('resistor', P(6, 0), P(6, 6), { R: 47000 }); add('photo', P(6, 6), P(6, 12), { light: 70 });
+    add('resistor', P(6, 6), P(10, 6), { R: 10000 }); add('bjt', P(10, 6), 0); add('wire', P(12, 8), P(12, 12));
+    add('resistor', P(16, 0), P(16, 3), { R: 220 }); add('led', P(16, 3), P(12, 4), { color: 'white' }); } },
+  gas: { name: 'Sensor: gas alarm (MQ-2 + buzzer)', build(add) {
+    add('dc', P(0, 0), P(0, 12), { V: 5 }); add('wire', P(0, 0), P(20, 0)); add('wire', P(0, 12), P(20, 12));
+    add('gas', P(6, 6), 0, { gas: 5 }); add('wire', P(6, 0), P(6, 6)); add('wire', P(7, 6), P(7, 12)); add('buzzer', P(14, 0), P(14, 8)); add('wire', P(14, 8), P(8, 8)); add('wire', P(8, 8), P(8, 6)); } },
+  touch: { name: 'Sensor: touch lamp', build(add) {
+    sensorBench(add, 'touch', 6); add('resistor', P(7, 6), P(7, 9), { R: 220 }); add('led', P(7, 9), P(7, 12), { color: 'blue' }); } },
 };
+// A 5 V bench with a 4-leg RGB LED fed through one control per colour (a switch or a knob) and a resistor each.
+function rgbBench(add, control, ohms) {
+  add('dc', P(0, 0), P(0, 16), { V: 5 }); add('wire', P(0, 0), P(26, 0)); add('wire', P(0, 16), P(26, 16));
+  add('rgb', P(10, 14), 0); add('wire', P(11, 14), P(11, 16));
+  [6, 14, 22].forEach((x, i) => { control(add, x, i); add('resistor', P(x, 4), P(x, 10), { R: ohms }); });
+  add('wire', P(6, 10), P(10, 10)); add('wire', P(10, 10), P(10, 14));
+  add('wire', P(14, 10), P(12, 10)); add('wire', P(12, 10), P(12, 14));
+  add('wire', P(22, 10), P(22, 12)); add('wire', P(22, 12), P(13, 12)); add('wire', P(13, 12), P(13, 14));
+}
+// A 5 V bench with a 3-pin sensor module (VCC, OUT, GND order) powered from the rails, its OUT pin at (x+1, 6).
+function sensorBench(add, type, x) {
+  add('dc', P(0, 0), P(0, 12), { V: 5 }); add('wire', P(0, 0), P(16, 0)); add('wire', P(0, 12), P(16, 12));
+  add(type, P(x, 6), 0); add('wire', P(x, 0), P(x, 6)); add('wire', P(x + 2, 6), P(x + 2, 12));
+}
 
 /**
  * hooks: onLog({t,msg,bad}), onChange() when selection/parts/tool change, onFail(part)
  */
 export function createBench(cv, scope, hooks) {
   const ctx = cv.getContext('2d');
-  let held = null; // push button currently held down
+  let held = null; // push button or touch sensor currently held down
+  const release = (e) => { if (e.type === 'button') e.props.pressed = false; else if (BLOCKS[e.type]?.hold) e.props[BLOCKS[e.type].hold] = false; };
   let els = [], uid = 0, selected = null, multi = new Set(), marquee = null, clip = null, pasteN = 0, selT = 0, tool = 'select', running = true, speed = 1, t = 0;
   let nodeIdx = new Map(), n = 0, V = new Float64Array(0), A = null, z = null, junctions = [];
   let particles = [], shakeT = 0, dirty = true, persist = true, allowed = null, clock = 0;
@@ -105,6 +159,7 @@ export function createBench(cv, scope, hooks) {
 
   function terms(e) {
     if (e.type === 'bjt') return [[0, 0], [2, -2], [2, 2]].map(([dx, dy]) => { const [a, b] = rotv(dx, dy, e.rot); return { x: e.p.x + a, y: e.p.y + b }; });
+    if (BLOCKS[e.type]) return BLOCKS[e.type].pins.map(([, dx, dy]) => { const [a, b] = rotv(dx, dy, e.rot); return { x: e.p.x + a, y: e.p.y + b }; });
     return [e.a, e.b];
   }
   function nextName(type) {
@@ -114,7 +169,7 @@ export function createBench(cv, scope, hooks) {
   }
   function mk(type, a, b, props, name, locked) {
     const e = { id: ++uid, type, props: Object.assign(TYPES[type].def(), props || {}), heat: 0, failed: false, I: 0, vc: 0, vj: 0, vbe: 0, vbc: 0, ph: [0, 0, 0], P: 0, Vd: 0, flame: 0, stress: 0, shortLogged: false, hist: [], locked: !!locked };
-    if (type === 'bjt') { e.p = { x: a.x, y: a.y }; e.rot = b || 0; } else { e.a = { x: a.x, y: a.y }; e.b = { x: b.x, y: b.y }; }
+    if (isPoint(type)) { e.p = { x: a.x, y: a.y }; e.rot = b || 0; } else { e.a = { x: a.x, y: a.y }; e.b = { x: b.x, y: b.y }; }
     e.name = name || nextName(type);
     if (type === 'button') e.props.pressed = false; // never saved or restored held down
     return e;
@@ -141,7 +196,7 @@ export function createBench(cv, scope, hooks) {
     }
   }
   function build() {
-    els = els.filter((e) => e.type === 'bjt' || e.a.x !== e.b.x || e.a.y !== e.b.y);
+    els = els.filter((e) => isPoint(e.type) || e.a.x !== e.b.x || e.a.y !== e.b.y);
     splitWires();
     const count = new Map(); const keys = [];
     for (const e of els) for (const p of terms(e)) { const k = key(p); if (!count.has(k)) { count.set(k, 0); keys.push(k); } count.set(k, count.get(k) + 1); }
@@ -166,13 +221,23 @@ export function createBench(cv, scope, hooks) {
   function addZ(r, v) { if (r >= 0) z[r] += v; }
   function sg(a, b, g) { addA(a, a, g); addA(b, b, g); addA(a, b, -g); addA(b, a, -g); }
   function si(a, b, i) { addZ(a, -i); addZ(b, i); }
+  // Helpers a block uses to stamp itself and to work out its state afterwards.
+  function blockHelp(e, dt) {
+    const pins = BLOCKS[e.type].pins;
+    return { e, dt, vn, sg, si, pin: (name) => e.n[pins.findIndex((q) => q[0] === name)], heat: (r, rate) => heat(e, r, rate, dt), fail: (msg) => fail(e, msg) };
+  }
   function stamp(e, dt) {
+    if (BLOCKS[e.type]) return BLOCKS[e.type].stamp(blockHelp(e, dt));
     const [a, b] = e.n, p = e.props;
     switch (e.type) {
       case 'wire': sg(a, b, 1e3); return true;
       case 'switch': if (p.closed) sg(a, b, 1e3); return true;
       case 'button': if (p.pressed) sg(a, b, 1e3); return true;
       case 'resistor': sg(a, b, 1 / Math.max(p.R, 1e-3)); return true;
+      case 'photo': sg(a, b, 1 / photoR(p.light)); return true;
+      case 'ntc': sg(a, b, 1 / ntcR(p.temp)); return true;
+      // Active buzzer: about 250 Ω one way, blocks the other way (it has a + leg).
+      case 'buzzer': { const fwd = vn(a) - vn(b) > 0; sg(a, b, fwd ? 1 / 250 : 1e-7); const ok = fwd === !!e.fwd; e.fwd = fwd; return ok; }
       case 'capacitor': { const g = p.C * 1e-6 / dt; sg(a, b, g); si(a, b, -g * e.vc); return true; }
       case 'dc': case 'ac': { const g = 1 / Math.max(p.r, 1e-3); sg(a, b, g); si(a, b, -g * srcV(e)); return true; }
       case 'diode': case 'led': {
@@ -228,7 +293,8 @@ export function createBench(cv, scope, hooks) {
   function post(dt) {
     for (const e of els) {
       const p = e.props;
-      if (e.failed) { e.I = 0; e.P = 0; e.Ib = e.Ic = e.Ie = 0; e.stress = 0; continue; }
+      if (e.failed) { e.I = 0; e.P = 0; e.Ib = e.Ic = e.Ie = 0; e.stress = 0; if (e.Ich) e.Ich = [0, 0, 0]; e.powered = false; if (e.type === 'buzzer') buzz(`sim:${e.id}`, false); continue; }
+      if (BLOCKS[e.type]) { BLOCKS[e.type].post(blockHelp(e, dt)); continue; }
       if (e.type === 'bjt') {
         const [nb, nc, ne] = e.n, s = p.pnp ? -1 : 1, Vb = vn(nb), Vc = vn(nc), Ve = vn(ne);
         const q = qcalc(s * (Vb - Ve), s * (Vb - Vc), Math.max(p.beta, 1));
@@ -244,6 +310,14 @@ export function createBench(cv, scope, hooks) {
         case 'wire': e.I = 1e3 * vab; e.P = 0; break;
         case 'switch': e.I = p.closed ? 1e3 * vab : 0; e.P = 0; break;
         case 'button': e.I = p.pressed ? 1e3 * vab : 0; e.P = 0; break;
+        case 'photo': case 'ntc': { const R = e.type === 'photo' ? photoR(p.light) : ntcR(p.temp); e.I = vab / R; e.P = e.I * e.I * R; e.stress = e.P / 0.1; heat(e, e.stress, 0.8, dt);
+          if (e.heat >= 1) fail(e, `${e.name} burned out: ${fW(e.P)} through a small sensor. Put a resistor in series.`); break; }
+        case 'buzzer': {
+          e.I = vab > 0 ? vab / 250 : vab * 1e-7; e.P = e.I * vab; e.stress = Math.max(vab / 12, vab < -6 ? -vab / 6 : 0); heat(e, e.stress, 0.8, dt);
+          buzz(`sim:${e.id}`, running && e.I > 0.005);
+          if (e.heat >= 1) fail(e, vab < 0 ? `${e.name} burned out: driven backwards at ${vab.toFixed(1)} V. Buzzers have a + leg.` : `${e.name} burned out: ${vab.toFixed(1)} V across a 5 V buzzer.`);
+          break;
+        }
         case 'resistor': {
           e.I = vab / Math.max(p.R, 1e-3); e.P = e.I * e.I * p.R; e.stress = e.P / p.P; heat(e, e.stress, 0.8, dt);
           if (e.heat >= 1) fail(e, `${e.name} burned out: ${fW(e.P)} in a ${p.P} W resistor. It is now an open circuit.`);
@@ -313,6 +387,7 @@ export function createBench(cv, scope, hooks) {
   /* ---------- geometry ---------- */
   function center(e) {
     if (e.type === 'bjt') { const [dx, dy] = rotv(1.45, 0, e.rot); return { x: (e.p.x + dx) * G, y: (e.p.y + dy) * G }; }
+    if (BLOCKS[e.type]) { const [x0, y0, x1, y1] = BLOCKS[e.type].box, [dx, dy] = rotv((x0 + x1) / 2, (y0 + y1) / 2, e.rot); return { x: (e.p.x + dx) * G, y: (e.p.y + dy) * G }; }
     return { x: (e.a.x + e.b.x) / 2 * G, y: (e.a.y + e.b.y) / 2 * G };
   }
   function distSeg(px, py, ax, ay, bx, by) { const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1; let u = ((px - ax) * dx + (py - ay) * dy) / L; u = Math.max(0, Math.min(1, u)); return Math.hypot(px - ax - u * dx, py - ay - u * dy); }
@@ -321,6 +396,11 @@ export function createBench(cv, scope, hooks) {
     for (const e of els) {
       let d;
       if (e.type === 'bjt') { const c = center(e); d = Math.hypot(px - c.x, py - c.y); if (d > G * 1.7) continue; d -= 6; }
+      else if (BLOCKS[e.type]) {
+        // Undo the rotation, then test against the body plus its row of pins.
+        let lx = px / G - e.p.x, ly = py / G - e.p.y; for (let i = 0; i < (4 - e.rot) % 4; i++) [lx, ly] = [-ly, lx];
+        const [x0, y0, x1] = BLOCKS[e.type].box; if (lx < x0 || lx > x1 || ly < y0 || ly > 0.5) continue; d = 2;
+      }
       else { d = distSeg(px, py, e.a.x * G, e.a.y * G, e.b.x * G, e.b.y * G); if (d > 8) continue; if (e.type === 'wire') d += 4; }
       if (d < bd) { bd = d; best = e; }
     }
@@ -421,6 +501,20 @@ export function createBench(cv, scope, hooks) {
         line(c, by, c, by - 9); line(c - 6, by - 9, c + 6, by - 9);
         break;
       }
+      case 'buzzer': {
+        line(0, 0, c - 12, 0); line(c + 12, 0, L, 0); ctx.beginPath(); ctx.arc(c, 0, 12, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(c, 0, 3, 0, Math.PI * 2); ctx.fill(); ctx.lineWidth = 1.2; plus(c - 18, -12, 3);
+        if (!e.failed && e.I > 0.005) for (let r = 0; r < 3; r++) { const k = (clock * 2 + r / 3) % 1; ctx.save(); ctx.globalAlpha = 1 - k; ctx.beginPath(); ctx.arc(c, 0, 14 + k * 16, -0.6, 0.6); ctx.stroke(); ctx.beginPath(); ctx.arc(c, 0, 14 + k * 16, Math.PI - 0.6, Math.PI + 0.6); ctx.stroke(); ctx.restore(); }
+        if (e.failed) soot(c, 0, 14);
+        break;
+      }
+      case 'photo': case 'ntc': {
+        line(0, 0, c - 14, 0); line(c + 14, 0, L, 0); ctx.strokeRect(c - 14, -6, 28, 12);
+        if (e.type === 'photo') { ctx.save(); ctx.globalAlpha = 0.25 + 0.75 * p.light / 100; for (const o of [-5, 3]) { line(c + o - 7, -20, c + o, -10); line(c + o, -10, c + o - 4, -11); line(c + o, -10, c + o - 1, -14); } ctx.restore(); }
+        else { line(c - 18, 10, c + 18, -10); line(c + 18, -10, c + 12, -10); }
+        if (e.failed) soot(c, 0, 14);
+        break;
+      }
       case 'switch': {
         line(0, 0, c - 16, 0); line(c + 16, 0, L, 0);
         ctx.beginPath(); ctx.moveTo(c - 13, 0); ctx.lineTo(c - 16, -3); ctx.lineTo(c - 19, 0); ctx.lineTo(c - 16, 3); ctx.closePath(); ctx.fill();
@@ -476,6 +570,35 @@ export function createBench(cv, scope, hooks) {
       ctx.save(); ctx.font = `500 10px ${FONT}`; textFill(ctx, e.failed ? C.danger : sel ? C.text : C.textFaint); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
       ctx.fillText((e.name + ' ' + valueText(e) + (e.failed ? ' / FAIL' : '')).toUpperCase(), Pt.x, Pt.y); ctx.restore();
       if (sel) { const c = center(e); brackets(c.x - 1.3 * G - 0.2 * G, c.y - 2 * G, c.x + 1.3 * G, c.y + 2 * G); }
+    }
+  }
+  // Blocks: a breakout-board body above a row of labelled pins, an icon, and a status light.
+  function drawBlock(e, ghost) {
+    const B = BLOCKS[e.type], sel = multi.has(e), [x0, y0, x1, y1] = B.box;
+    ctx.save(); ctx.translate(e.p.x * G, e.p.y * G); ctx.rotate(e.rot * Math.PI / 2); if (ghost) ctx.globalAlpha = 0.45;
+    const ink = e.failed ? C.dead : sel ? C.accent : C.ink;
+    ctx.strokeStyle = ink; ctx.fillStyle = ink; ctx.lineWidth = 1.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const [, px] of B.pins) line(px * G, 0, px * G, y1 * G);
+    if (!e.failed) glow(ink, sel ? 10 : 4);
+    const bx = x0 * G, by = y0 * G, bw = (x1 - x0) * G, bh = (y1 - y0) * G, k = 6;
+    ctx.beginPath(); ctx.moveTo(bx + k, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + bh - k); ctx.lineTo(bx + bw - k, by + bh); ctx.lineTo(bx, by + bh); ctx.lineTo(bx, by + k); ctx.closePath();
+    ctx.save(); ctx.fillStyle = e.failed ? '#0c0c0c' : '#101010'; ctx.fill(); ctx.restore(); ctx.stroke();
+    if (!e.failed && e.heat > 0.05) { ctx.save(); ctx.shadowBlur = 0; ctx.globalAlpha = Math.min(0.5, e.heat * 0.6); ctx.fillStyle = heatTint(e.heat); ctx.fillRect(bx, by, bw, bh); ctx.restore(); }
+    ctx.lineWidth = 1.3;
+    const active = !!(e.props.motion || e.props.touched || e.props.obstacle) || (e.type === 'gas' && e.props.gas >= e.props.threshold);
+    B.draw({ ctx, e, G, line, active: active && e.powered && !e.failed });
+    // Power light on sensor modules.
+    if (B.module) { ctx.save(); ctx.shadowBlur = 0; ctx.beginPath(); ctx.arc(bx + bw - 6, by + 6, 2.5, 0, Math.PI * 2); ctx.fillStyle = e.powered && !e.failed ? C.danger : '#2a2a2a'; ctx.fill(); ctx.restore(); }
+    if (e.failed) soot(bx + bw / 2, by + bh / 2, 16);
+    ctx.shadowBlur = 0; ctx.font = `500 8px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    if (cam.z > 0.5) for (const [name, px] of B.pins) { textFill(ctx, C.textFaint); ctx.fillText(name, px * G, 5); }
+    ctx.restore();
+    if (!ghost) {
+      const c = center(e), top = c.y - (y1 - y0) / 2 * G - (e.rot % 2 ? (x1 - x0 - (y1 - y0)) / 2 * G : 0);
+      ctx.save(); ctx.font = `500 10px ${FONT}`; textFill(ctx, e.failed ? C.danger : sel ? C.text : C.textFaint); ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.fillText((e.name + ' ' + valueText(e) + (e.failed ? ' / FAIL' : '')).toUpperCase(), c.x, top - 6); ctx.restore();
+      if (sel) { const w = Math.max(x1 - x0, 1) * G, h = (y1 - y0 + 1.2) * G, r = e.rot % 2; brackets(c.x - (r ? h : w) / 2, c.y - (r ? w : h) / 2, c.x + (r ? h : w) / 2, c.y + (r ? w : h) / 2); }
+      if (e.locked) { ctx.save(); ctx.fillStyle = C.faint; ctx.font = `500 8px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText('◆', e.p.x * G, e.p.y * G - 7); ctx.restore(); }
     }
   }
   function dotsAlong(pts, I, e, k, dtr) {
@@ -534,18 +657,20 @@ export function createBench(cv, scope, hooks) {
     ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, dpr * (sx - cam.x * cam.z), dpr * (sy - cam.y * cam.z));
     drawGrid();
     for (const e of els) if (e.type === 'wire') drawTwo(e);
-    for (const e of els) if (e.type !== 'wire') (e.type === 'bjt' ? drawBjt(e) : drawTwo(e));
+    for (const e of els) if (e.type !== 'wire') (e.type === 'bjt' ? drawBjt(e) : BLOCKS[e.type] ? drawBlock(e) : drawTwo(e));
     ctx.shadowBlur = 0;
     ctx.fillStyle = C.wire; for (const [x, y] of junctions) { ctx.beginPath(); ctx.moveTo(x * G, y * G - 4); ctx.lineTo(x * G + 4, y * G); ctx.lineTo(x * G, y * G + 4); ctx.lineTo(x * G - 4, y * G); ctx.closePath(); ctx.fill(); }
     ctx.save(); ctx.fillStyle = C.ink; glow(C.ink, 6);
     for (const e of els) {
       if (e.type === 'bjt') { const Pp = bjtPts(e); dotsAlong(Pp.base, e.Ib || 0, e, 0, dtr); dotsAlong(Pp.col, e.Ic || 0, e, 1, dtr); dotsAlong(Pp.emi, e.Ie || 0, e, 2, dtr); }
+      else if (BLOCKS[e.type]) continue;
       else dotsAlong([{ x: e.a.x * G, y: e.a.y * G }, { x: e.b.x * G, y: e.b.y * G }], e.I, e, 0, dtr);
     }
     ctx.restore();
     if (drawing) { const g = mk(drawing.type, drawing.a, drawing.b, null, ' '); const ok = gridLen(drawing.a, drawing.b) >= TYPES[drawing.type].min; if (ok) drawTwo(g, true); else { ctx.strokeStyle = C.faint; ctx.setLineDash([4, 4]); line(drawing.a.x * G, drawing.a.y * G, drawing.b.x * G, drawing.b.y * G); ctx.setLineDash([]); } }
     if (hover) {
       if (tool === 'bjt' && !drawing) drawBjt(mk('bjt', hover, 0, null, ' '), true);
+      else if (BLOCKS[tool] && !drawing) drawBlock(mk(tool, hover, 0, null, ' '), true);
       const x = hover.x * G, y = hover.y * G;
       ctx.save(); ctx.strokeStyle = tool === 'select' || tool === 'delete' ? C.faint : C.accent; ctx.lineWidth = 1;
       line(x - 12, y, x - 5, y); line(x + 5, y, x + 12, y); line(x, y - 12, x, y - 5); line(x, y + 5, x, y + 12);
@@ -638,7 +763,7 @@ export function createBench(cv, scope, hooks) {
     hist.future = []; hist.key = key;
   }
   function rebuild(json) {
-    els = JSON.parse(json).map((d) => mk(d.type, d.type === 'bjt' ? d.p : d.a, d.type === 'bjt' ? d.rot : d.b, d.props, d.name, d.locked));
+    els = JSON.parse(json).map((d) => mk(d.type, isPoint(d.type) ? d.p : d.a, isPoint(d.type) ? d.rot : d.b, d.props, d.name, d.locked));
     selected = null; multi = new Set(); drawing = null; drag = null; particles = []; dirty = true; save(); changed();
   }
   function travel(back) {
@@ -671,7 +796,7 @@ export function createBench(cv, scope, hooks) {
     if (!clip?.length) return;
     const off = 2 * ++pasteN, mv = (q) => q && { x: q.x + off, y: q.y + off };
     checkpoint();
-    const made = clip.filter((d) => allowedTool(d.type)).map((d) => mk(d.type, d.type === 'bjt' ? mv(d.p) : mv(d.a), d.type === 'bjt' ? d.rot : mv(d.b), { ...d.props }));
+    const made = clip.filter((d) => allowedTool(d.type)).map((d) => mk(d.type, isPoint(d.type) ? mv(d.p) : mv(d.a), isPoint(d.type) ? d.rot : mv(d.b), { ...d.props }));
     els.push(...made); dirty = true; setMulti(made);
     log(`Pasted ${made.length} ${made.length > 1 ? 'parts' : 'part'}.`);
   }
@@ -679,24 +804,27 @@ export function createBench(cv, scope, hooks) {
   function flip(e) {
     if (e.locked) return;
     checkpoint();
+    if (BLOCKS[e.type]) { rotate(e); return; }
     if (e.type === 'bjt') e.props.pnp = !e.props.pnp; else { [e.a, e.b] = [e.b, e.a]; e.vc = -e.vc; }
     dirty = true; log(`Flipped ${e.name}.`); changed();
   }
-  function rotate(e) { if (e.locked || e.type !== 'bjt') return; checkpoint(); e.rot = (e.rot + 1) % 4; dirty = true; changed(); }
+  function rotate(e) { if (e.locked || !isPoint(e.type)) return; checkpoint(); e.rot = (e.rot + 1) % 4; dirty = true; changed(); }
   function toggleSwitch(e) { checkpoint(); e.props.closed = !e.props.closed; log(`${e.name} ${e.props.closed ? 'closed' : 'opened'}.`); save(); changed(); }
   function remove(e) { if (e.locked) { log(`${e.name || 'That wire'} is part of the mission and cannot be removed.`); return; } checkpoint(); els = els.filter((x) => x !== e); if (selected === e) selected = null; multi.delete(e); dirty = true; changed(); }
   function repair(e) { e.failed = false; e.heat = 0; e.vc = 0; changed(); }
   function replace(e, type) { if (e.locked || !allowedTool(type)) return; checkpoint(); const ne = mk(type, e.a, e.b); els[els.indexOf(e)] = ne; log(`Replaced ${e.name || 'wire'} with ${ne.name || 'a wire'}.`); select(ne); dirty = true; }
-  function setProp(e, k, v) { if (e.locked) return; checkpoint(`prop:${e.id}:${k}`); e.props[k] = v; save(); changed(); }
+  // Mission parts stay put, but the player can still change what a sensor senses (light, motion, a knob…).
+  const ENV_KEYS = ['motion', 'obstacle', 'touched', 'light', 'gas', 'moisture', 'distance', 'temp', 'hum', 'pos'];
+  function setProp(e, k, v) { if (e.locked && !ENV_KEYS.includes(k)) return; checkpoint(`prop:${e.id}:${k}`); e.props[k] = v; save(); changed(); }
   const allowedTool = (tl) => tl === 'select' || tl === 'pan' || tl === 'delete' || !allowed || allowed.includes(tl);
   function setTool(tl) { if (!allowedTool(tl)) return; tool = tl; drawing = null; changed(); }
   function togglePlay() { running = !running; changed(); }
   function repairAll() { for (const e of els) { e.failed = false; e.heat = 0; e.vc = 0; e.flame = 0; e.hist = []; } t = 0; particles = []; dirty = true; log('All parts repaired and capacitors discharged.'); }
-  function clear() { checkpoint(); els = els.filter((e) => e.locked); selected = null; multi = new Set(); particles = []; t = 0; dirty = true; log('Cleared the bench.'); }
+  function clear() { checkpoint(); silence('sim:'); els = els.filter((e) => e.locked); selected = null; multi = new Set(); particles = []; t = 0; dirty = true; log('Cleared the bench.'); }
   /** Replace the whole layout. build(add) places parts; add(type,a,b,props,locked). */
   function load(builder, opts = {}) {
     if (opts.undoable) checkpoint(); else { hist.past = []; hist.future = []; hist.key = null; }
-    els = []; uid = 0; selected = null; multi = new Set(); particles = []; t = 0; drawing = null; drag = null;
+    silence('sim:'); els = []; uid = 0; selected = null; multi = new Set(); particles = []; t = 0; drawing = null; drag = null;
     allowed = opts.allowed || null; persist = opts.persist ?? true;
     if (!allowedTool(tool)) tool = 'select';
     builder((type, a, b, props, locked, name) => add(type, a, b, props, locked, name));
@@ -708,13 +836,13 @@ export function createBench(cv, scope, hooks) {
   const exportCircuit = () => els.filter((e) => !e.locked).map((e) => ({ type: e.type, a: e.a, b: e.b, p: e.p, rot: e.rot, props: e.props, name: e.name }));
   function importCircuit(arr) {
     const ok = (q) => q && Number.isFinite(q.x) && Number.isFinite(q.y);
-    const parts = Array.isArray(arr) ? arr.filter((d) => d && TYPES[d.type] && (d.type === 'bjt' ? ok(d.p) : ok(d.a) && ok(d.b))) : [];
+    const parts = Array.isArray(arr) ? arr.filter((d) => d && TYPES[d.type] && (isPoint(d.type) ? ok(d.p) : ok(d.a) && ok(d.b))) : [];
     if (!parts.length) return 0;
     load(() => {
       for (const d of parts) {
         const props = {}; const def = TYPES[d.type].def();
         for (const k of Object.keys(def)) if (d.props && typeof d.props[k] === typeof def[k]) props[k] = d.props[k];
-        els.push(mk(d.type, d.type === 'bjt' ? d.p : d.a, d.type === 'bjt' ? (Number.isFinite(d.rot) ? d.rot : 0) : d.b, props, typeof d.name === 'string' ? d.name.slice(0, 24) : null));
+        els.push(mk(d.type, isPoint(d.type) ? d.p : d.a, isPoint(d.type) ? (Number.isFinite(d.rot) ? d.rot : 0) : d.b, props, typeof d.name === 'string' ? d.name.slice(0, 24) : null));
       }
     }, { undoable: true });
     save();
@@ -725,7 +853,7 @@ export function createBench(cv, scope, hooks) {
   function restore() {
     try {
       const raw = localStorage.getItem(SAVE); if (!raw) return false; const arr = JSON.parse(raw); if (!Array.isArray(arr) || !arr.length) return false;
-      load(() => { for (const d of arr.filter((d) => TYPES[d.type])) els.push(mk(d.type, d.type === 'bjt' ? d.p : d.a, d.type === 'bjt' ? d.rot : d.b, d.props, d.name)); });
+      load(() => { for (const d of arr.filter((d) => TYPES[d.type])) els.push(mk(d.type, isPoint(d.type) ? d.p : d.a, isPoint(d.type) ? d.rot : d.b, d.props, d.name)); });
       return els.length > 0;
     } catch (_) { return false; }
   }
@@ -752,11 +880,12 @@ export function createBench(cv, scope, hooks) {
       const wasSel = multi.size === 1 && multi.has(e); // parts work once they are selected
       if (!multi.has(e)) select(e);
       if (e.type === 'button' && wasSel) { e.props.pressed = true; held = e; changed(); }
+      if (BLOCKS[e.type]?.hold && wasSel) { e.props[BLOCKS[e.type].hold] = true; held = e; changed(); }
       let end = null;
-      if (multi.size === 1 && e.type !== 'bjt') { if (Math.hypot(p.x - e.a.x * G, p.y - e.a.y * G) < 8) end = 'a'; else if (Math.hypot(p.x - e.b.x * G, p.y - e.b.y * G) < 8) end = 'b'; }
-      const orig = new Map([...multi].map((q) => [q, q.type === 'bjt' ? { p: { ...q.p } } : { a: { ...q.a }, b: { ...q.b } }]));
+      if (multi.size === 1 && !isPoint(e.type)) { if (Math.hypot(p.x - e.a.x * G, p.y - e.a.y * G) < 8) end = 'a'; else if (Math.hypot(p.x - e.b.x * G, p.y - e.b.y * G) < 8) end = 'b'; }
+      const orig = new Map([...multi].map((q) => [q, isPoint(q.type) ? { p: { ...q.p } } : { a: { ...q.a }, b: { ...q.b } }]));
       drag = { e, start: g, end, orig, moved: false, wasSel };
-    } else if (tool === 'bjt') { checkpoint(); const e = add('bjt', g, 0); select(e); }
+    } else if (isPoint(tool)) { checkpoint(); const e = add(tool, g, 0); select(e); }
     else drawing = { type: tool, a: g, b: g };
   }
   function onMove(ev) {
@@ -767,19 +896,19 @@ export function createBench(cv, scope, hooks) {
     if (drag) {
       const dx = g.x - drag.start.x, dy = g.y - drag.start.y; if (!dx && !dy && !drag.moved) return;
       if (drag.e.locked && multi.size === 1) return;
-      if (held) { held.props.pressed = false; held = null; } // moving a button is not pressing it
+      if (held) { release(held); held = null; } // moving a button is not pressing it
       if (!drag.moved) checkpoint(); // one undo step for the whole drag
       drag.moved = true;
       for (const [e, o] of drag.orig) {
         if (e.locked) continue; // mission parts stay put
-        if (e.type === 'bjt') e.p = { x: o.p.x + dx, y: o.p.y + dy };
+        if (isPoint(e.type)) e.p = { x: o.p.x + dx, y: o.p.y + dy };
         else if (drag.end) e[drag.end] = { x: o[drag.end].x + dx, y: o[drag.end].y + dy };
         else { e.a = { x: o.a.x + dx, y: o.a.y + dy }; e.b = { x: o.b.x + dx, y: o.b.y + dy }; }
       }
     }
   }
   function onUp() {
-    if (held) { held.props.pressed = false; held = null; changed(); }
+    if (held) { release(held); held = null; changed(); }
     if (pan) { pan = null; cv.style.cursor = ''; changed(); return; }
     if (marquee) {
       const m = marquee; marquee = null;
@@ -794,11 +923,13 @@ export function createBench(cv, scope, hooks) {
       if (gridLen(d.a, d.b) >= TYPES[d.type].min) { checkpoint(); const e = add(d.type, d.a, d.b); select(e); }
       else if (gridLen(d.a, d.b) > 0) log('Parts need at least two grid squares. Drag a little further.');
     }
-    if (drag) { if (!drag.moved && drag.wasSel && drag.e.type === 'switch') toggleSwitch(drag.e); if (drag.moved) dirty = true; drag = null; }
+    if (drag) {
+      if (!drag.moved && drag.wasSel && drag.e.type === 'switch') toggleSwitch(drag.e);
+      else if (!drag.moved && drag.wasSel && BLOCKS[drag.e.type]?.click) { const k = BLOCKS[drag.e.type].click; drag.e.props[k] = !drag.e.props[k]; save(); changed(); } if (drag.moved) dirty = true; drag = null; }
   }
   const onLeave = () => { hover = null; };
   const ZMIN = 0.2;
-  function cancelGesture() { if (held) { held.props.pressed = false; held = null; } drag = null; marquee = null; drawing = null; pan = null; cv.style.cursor = ''; }
+  function cancelGesture() { if (held) { release(held); held = null; } drag = null; marquee = null; drawing = null; pan = null; cv.style.cursor = ''; }
 
   // Touch: two fingers pan and pinch-zoom the bench whatever tool is picked. A second finger cancels the
   // one-finger gesture the first finger started.
@@ -835,6 +966,11 @@ export function createBench(cv, scope, hooks) {
 
   function onWheel(ev) {
     ev.preventDefault(); const r = cv.getBoundingClientRect();
+    const pp = ptr(ev), over = hit(pp.x, pp.y);
+    if (over && multi.size === 1 && multi.has(over) && DIALS[over.type]) {
+      const [k, step, lo, hi] = DIALS[over.type];
+      over.props[k] = Math.max(lo, Math.min(hi, over.props[k] + (ev.deltaY < 0 ? step : -step))); save(); changed(); return;
+    }
     zoomAt(Math.exp(-ev.deltaY * 0.0015), ev.clientX - r.left, ev.clientY - r.top);
   }
   const onMenu = (ev) => ev.preventDefault();
@@ -856,7 +992,7 @@ export function createBench(cv, scope, hooks) {
     const k = ev.key.toLowerCase();
     if ((ev.key === 'Delete' || ev.key === 'Backspace') && multi.size) { ev.preventDefault(); removeSelected(); }
     else if (k === 'f' && selected && selected.type !== 'wire') flip(selected);
-    else if (k === 'r' && selected && selected.type === 'bjt') rotate(selected);
+    else if (k === 'r' && selected && isPoint(selected.type)) rotate(selected);
     else if (ev.key === ' ' && !(tgt.closest && tgt.closest('button'))) { ev.preventDefault(); togglePlay(); }
     else if (ev.key === 'Escape') { setTool('select'); select(null); }
     else { const tl = TOOLS.find((x) => x && x[2].toLowerCase() === k); if (tl) setTool(tl[0]); }
@@ -888,7 +1024,23 @@ export function createBench(cv, scope, hooks) {
     copy, paste, duplicate, selectAll, removeSelected, exportCircuit, importCircuit,
     // Logic missions: the test flips named input switches and reads the voltage at named output parts.
     byName: (n) => els.find((e) => e.name === n),
-    setInput(n, on) { const e = els.find((q) => q.name === n); if (e) { e.props.closed = !!on; changed(); } },
+    setInput(n, on) {
+      const e = els.find((q) => q.name === n); if (!e) return;
+      if (e.type === 'switch') e.props.closed = !!on;
+      else if (e.type === 'button') e.props.pressed = !!on;
+      else if (e.type === 'photo') e.props.light = on ? 90 : 5;
+      else if (e.type === 'ntc') e.props.temp = on ? 60 : 0;
+      else BLOCKS[e.type]?.input?.(e, on);
+      changed();
+    },
+    /** How a truth test reads an output: LEDs, buzzers and RGB channels by current, anything else by voltage. */
+    readOutput(name) {
+      const [n, ch] = name.split('.'), e = els.find((q) => q.name === n); if (!e) return { text: '–', high: false, low: true };
+      if (e.type === 'rgb') { const i = (e.Ich || [0, 0, 0])['RGB'.indexOf(ch)] || 0; return { text: fA(i), high: i > 0.002, low: i < 0.0005 }; }
+      if (e.type === 'led') return { text: fA(e.I || 0), high: (e.I || 0) > 0.002, low: (e.I || 0) < 0.0005 };
+      if (e.type === 'buzzer') return { text: fA(e.I || 0), high: (e.I || 0) > 0.005, low: (e.I || 0) < 0.001 };
+      const v = e.n ? vn(e.n[0]) : NaN; return { text: fV(v), high: v >= 3, low: v <= 1.5, v };
+    },
     /** Voltage at terminal i of the named part (0 = its first end), relative to ground. */
     voltageAt(n, i = 0) { const e = els.find((q) => q.name === n); return e?.n ? vn(e.n[i]) : NaN; },
     /** The circuit node a named part's terminal sits on, to tell whether two points are wired together. */
@@ -904,7 +1056,7 @@ export function createBench(cv, scope, hooks) {
       }
       return false;
     },
-    press(e, down) { if (e?.type === 'button') { e.props.pressed = !!down; changed(); } }, get tool() { return tool; },
+    press(e, down) { if (e?.type === 'button') { e.props.pressed = !!down; changed(); } else if (BLOCKS[e?.type]?.hold) { e.props[BLOCKS[e.type].hold] = !!down; changed(); } }, get tool() { return tool; },
     get running() { return running; }, get speed() { return speed; }, get t() { return t; }, get nodes() { return n; },
     get allowed() { return allowed; },
     get canUndo() { return hist.past.length > 0; }, get canRedo() { return hist.future.length > 0; },
@@ -915,7 +1067,7 @@ export function createBench(cv, scope, hooks) {
     allowedTool, setTool, togglePlay, repairAll, clear, load, loadExample, restore,
     select, flip, rotate, toggleSwitch, remove, repair, replace, setProp,
     destroy() {
-      cancelAnimationFrame(raf);
+      cancelAnimationFrame(raf); silence('sim:');
       cv.removeEventListener('pointerdown', onDown); cv.removeEventListener('pointermove', onMove);
       cv.removeEventListener('pointerleave', onLeave); cv.removeEventListener('pointerup', onUp);
       cv.removeEventListener('wheel', onWheel); cv.removeEventListener('contextmenu', onMenu);

@@ -216,7 +216,7 @@ export function createWiringBench(cv, opts) {
       }
       case 'ledc': case 'diode': {
         line(0, 0, c - 9, 0); line(c + 9, 0, L, 0);
-        const lc = o.type === 'ledc' ? (LEDC[pr.color]?.c || '#f43') : null, br = !s.failed && s.I > 0 ? Math.min(1, s.I / 0.02) : 0;
+        const lc = o.type === 'ledc' ? (LEDC[pr.color]?.c || '#f43') : null, br = !s.failed && (s.Iavg ?? s.I) > 0 ? Math.min(1, (s.Iavg ?? s.I) / 0.02) : 0;
         if (lc && br > 0.01) { ctx.save(); ctx.shadowBlur = 0; const g = ctx.createRadialGradient(c, 0, 2, c, 0, 42); g.addColorStop(0, lc); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.globalAlpha = Math.min(1, br * 0.95); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(c, 0, 42, 0, Math.PI * 2); ctx.fill(); ctx.restore(); }
         ctx.beginPath(); ctx.moveTo(c - 9, -9); ctx.lineTo(c - 9, 9); ctx.lineTo(c + 9, 0); ctx.closePath();
         if (s.failed) { ctx.fillStyle = '#151515'; ctx.fill(); } else if (lc) { ctx.save(); ctx.globalAlpha = 0.15 + br * 0.85; ctx.fillStyle = lc; ctx.fill(); ctx.restore(); }
@@ -250,7 +250,7 @@ export function createWiringBench(cv, opts) {
     for (const p of pinsOf(o)) drawPin(p, live, null);
   }
 
-  const DIALS = ['pot', 'ldr', 'soil', 'sonar', 'dht']; // parts that turn with the scroll wheel once selected
+  const DIALS = ['pot', 'ldr', 'soil', 'sonar', 'dht', 'gas']; // parts that turn with the scroll wheel once selected
   const servoNow = new Map(); // servo id -> angle the horn shows now
   function drawPart(o, live) {
     if (PARTS[o.type].axial) { drawAxial(o, live); return; }
@@ -327,6 +327,26 @@ export function createWiringBench(cv, opts) {
         ctx.beginPath(); ctx.arc(hx, hy, 6, 0, Math.PI * 2); ctx.fillStyle = '#ddd'; ctx.fill();
         ctx.lineWidth = 5; ctx.strokeStyle = '#e8e8e8'; line(hx, hy, hx + Math.cos(a) * G * 1.7, hy - Math.sin(a) * G * 1.7); ctx.lineWidth = 1.2; ctx.strokeStyle = C.ink;
         text(`${Math.round(deg)}°`, x + w - 12, y + h - 14, 8.5, target == null ? C.faint : C.ink, 'right');
+        break;
+      }
+      case 'gas': {
+        ctx.beginPath(); ctx.arc(cx, y + G * 2, G * 1.3, 0, Math.PI * 2); ctx.fillStyle = '#161616'; ctx.fill(); ctx.stroke();
+        for (let i = -1; i <= 1; i++) line(cx + i * 8, y + G * 1.2, cx + i * 8, y + G * 2.8);
+        const alarm = powered && (env.gas ?? 5) >= (env.threshold ?? 40);
+        ctx.beginPath(); ctx.arc(x + 8, y + 8, 2.5, 0, Math.PI * 2); ctx.fillStyle = alarm ? C.ok : '#2a2a2a'; if (alarm) { ctx.shadowColor = C.ok; ctx.shadowBlur = 8; } ctx.fill(); ctx.shadowBlur = 0;
+        text(`${Math.round(env.gas ?? 5)}% GAS`, cx, y + h - 9, 8, C.faint, 'center');
+        break;
+      }
+      case 'touch': {
+        ctx.beginPath(); ctx.arc(cx, y + G * 1.7, G * 1.1, 0, Math.PI * 2); ctx.fillStyle = powered && env.touched ? 'rgba(90,169,255,.35)' : '#141414'; ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, y + G * 1.7, G * 0.55, 0, Math.PI * 2); ctx.stroke();
+        break;
+      }
+      case 'rgbc': {
+        const s = live?.circuit?.get(o.id) || {}, b = (s.IchAvg || s.Ich || [0, 0, 0]).map((i) => Math.min(1, (Math.max(0, i) / 0.02) ** 1.5)), on = !s.failed && b.some((v) => v > 0.03);
+        const col = `rgb(${Math.round(40 + 215 * b[0])},${Math.round(40 + 215 * b[1])},${Math.round(40 + 215 * b[2])})`;
+        ctx.beginPath(); ctx.arc(cx, y + G * 1.5, 11, Math.PI, 0); ctx.lineTo(cx + 11, y + G * 2.6); ctx.lineTo(cx - 11, y + G * 2.6); ctx.closePath();
+        ctx.fillStyle = s.failed ? '#151515' : on ? col : '#1c1c1c'; if (on) { ctx.shadowColor = col; ctx.shadowBlur = 26; } ctx.fill(); ctx.shadowBlur = 0; ctx.stroke();
         break;
       }
       case 'dht': {
@@ -576,6 +596,7 @@ export function createWiringBench(cv, opts) {
       const wasSel = group.objs.size === 1 && group.objs.has(o.id) && !group.wires.size; // parts work once they are selected
       if (!group.objs.has(o.id)) setSel({ kind: 'obj', id: o.id });
       if (o.type === 'button' && wasSel) { pressed = o.id; opts.onPress?.(o.id, true); }
+      if (o.type === 'touch' && wasSel) { pressed = o.id; opts.onPress?.(o.id, true, 'touched'); }
       // Dragging any selected part moves the whole group; wires follow their pins.
       const L = layout(), orig = new Map(L.objects.filter((q) => group.objs.has(q.id)).map((q) => [q.id, { x: q.x, y: q.y }]));
       drag = { gx: p.x / G, gy: p.y / G, orig, dx: 0, dy: 0, wasSel, obj: o }; return;
@@ -632,7 +653,7 @@ export function createWiringBench(cv, opts) {
         if (!dup) { const id = `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`; opts.setLayout({ ...L, wires: [...L.wires, { id, a: from.key, b: to.key }] }); setSel({ kind: 'wire', id }); }
       }
     }
-    if (pressed) { opts.onPress?.(pressed, false); pressed = null; }
+    if (pressed) { opts.onPress?.(pressed, false, layout().objects.find((q) => q.id === pressed)?.type === 'touch' ? 'touched' : 'pressed'); pressed = null; }
     // A click (no drag) on a part that was already selected uses it: flip a switch, wave at the PIR …
     if (drag?.wasSel && !drag.dx && !drag.dy && !drag.moved) opts.onInteract?.(drag.obj, 'click');
     if (drag || railGrip) opts.endGesture?.();
