@@ -263,3 +263,6 @@ html, body, #root { height: 100%; margin: 0; background: oklch(0.08 0 0); }
 .carousel__stack > .mh-panel-frame { flex: none; }
 .carousel__stack > .ide__serial { flex: 1 1 auto !important; min-height: 0; }
 @media (max-width: 1180px) { .carousel__track { height: min(78vh, 720px); } }
+
+/* Long menus (the parts lists) scroll inside the space the screen has, instead of running off the bottom. */
+.mh-popup { overflow-y: auto; overscroll-behavior: contain; }

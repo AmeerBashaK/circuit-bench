@@ -446,10 +446,9 @@ export function IDE({ active }) {
               <Menu.Trigger render={<Button size="sm" />}>+ Component</Menu.Trigger>
               <Menu.Content align="start">
                 {COMPONENTS.map((t) => <Menu.Item key={t} onClick={() => addPart(t)} hint={PARTS[t].model}>{PARTS[t].name}</Menu.Item>)}
-                <Menu.Separator />
-                <Menu.Item onClick={() => addPart('rail')} hint="+ / −">Power rail</Menu.Item>
               </Menu.Content>
             </Menu.Root>
+            <Button size="sm" onClick={() => addPart('rail')} title="Add a + / − power rail">+ Power rail</Button>
             <Select className="wb__lessons" items={LESSON_ITEMS} value={null} placeholder="Lessons: what goes wrong when…" onValueChange={(v) => v && openLesson(v)} aria-label="Load a failure lesson" />
           </div>
           <div className="wb__stage">
