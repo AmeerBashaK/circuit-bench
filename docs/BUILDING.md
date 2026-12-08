@@ -24,6 +24,13 @@ The live demo is served from the `gh-pages` branch, which holds only the built f
 
 The build uses relative paths (`base: './'` in `vite.config.js`), so it works from any sub-folder.
 
+## Tests
+
+```
+node tests/run-sketches.mjs     # the C++ translator and runtime, checked against what a real board prints
+node tests/run-examples.mjs     # every built-in example and lesson, on every board
+```
+
 ## Windows app (EXE)
 
 The desktop app uses [Electron](https://www.electronjs.org/) and is packaged as a single portable EXE: no installer, nothing written outside the folder it runs from.

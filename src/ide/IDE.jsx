@@ -5,11 +5,12 @@ import { friendlyError, lintSketch } from './lint.js';
 import { tokenLines } from './highlight.js';
 import { touchUI } from '../platform.js';
 import { SKETCHES, fillSketch } from './examples.js';
-import { canRotate, turns, BOARDS, BOARD_ITEMS, CAPS, CAP_VOLTS, COMPONENTS, RAIL_LENGTHS, railHoles, resizeRail, MODULES, PARTS, RESISTORS, componentDemo, rgbDemo, defaultLayout, fmtR, netlist, newId, partLabels, propsOf, sketchPins } from './boards.js';
+import { canRotate, turns, BOARDS, BOARD_ITEMS, CAPS, CAP_VOLTS, COMPONENTS, RAIL_LENGTHS, railHoles, resizeRail, MODULES, PARTS, RESISTORS, componentDemo, gameDemo, rgbDemo, defaultLayout, fmtR, netlist, newId, partLabels, propsOf, sketchPins } from './boards.js';
 import { createCircuit } from './circuit.js';
 import { LESSONS, LESSON_ITEMS } from './lessons.js';
 import { LEDC } from '../models.js';
 import { createWiringBench } from './bench.js';
+import { buzz, silence } from '../sound.js';
 import { placeTurned } from './router.js';
 import { finite, openProject, saveProject } from '../projectFile.js';
 
@@ -107,7 +108,17 @@ export function IDE({ active }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), []);
   const pushSerialRef = React.useRef(() => {});
-  React.useEffect(() => { if (!active) return undefined; const id = setInterval(() => circuit.step(), 30); return () => clearInterval(id); }, [active, circuit]);
+  React.useEffect(() => { if (!active) return undefined; const id = setInterval(() => { circuit.step(); buzzers(); }, 30); return () => { clearInterval(id); silence('ide:'); }; }, [active, circuit]);
+  // Buzzers sound while current flows through them, at the pitch tone() plays on their pin (an active buzzer's own 2.3 kHz otherwise).
+  function buzzers() {
+    const { nl: n } = refs.current, pins = rt.current?.pins || {};
+    for (const p of n.parts) {
+      if (p.obj.type !== 'buzzer') continue;
+      const hz = (p.io['+'] || []).map((g) => pins[g]?.tone).find(Boolean);
+      const s = circuit.part(p.obj.id), on = !s?.failed && (hz ? true : (s?.Iavg ?? s?.I ?? 0) > 0.003);
+      buzz(`ide:${p.obj.id}`, on, hz || 2300);
+    }
+  }
 
   React.useEffect(() => store.set('cbh-ide-code', code), [code]);
   React.useEffect(() => store.set('cbh-ide-layout', layout), [layout]);
@@ -183,9 +194,10 @@ export function IDE({ active }) {
       const p = n.parts.find((q) => q.obj.type === 'dht' && q.io.DATA?.includes(g));
       return p ? { ...envFor(e, p.obj), powered: p.powered } : null;
     },
-    i2c() {
+    // The display answers when it is powered and wired to the I2C pins the sketch uses (the board's own pins by default).
+    i2c(sda, scl) {
       const { nl: n, layout: l } = refs.current, b = BOARDS[l.board];
-      return n.parts.some((p) => p.obj.type === 'oled' && p.powered && p.io.SDA?.includes(b.i2c.sda) && p.io.SCL?.includes(b.i2c.scl));
+      return n.parts.some((p) => p.obj.type === 'oled' && p.powered && p.io.SDA?.includes(sda ?? b.i2c.sda) && p.io.SCL?.includes(scl ?? b.i2c.scl));
     },
   }), [circuit]);
 
@@ -221,7 +233,7 @@ export function IDE({ active }) {
   const upload = async () => {
     if (circuit.board().shorted) { pushSerial('Upload failed: the board has no power. Remove the wire shorting a power pin to GND.\n', 'err'); return; }
     // Check the sketch first, in the student's own line numbers.
-    const lint = lintSketch(code, [...SKETCH_NAMES, ...Object.keys(B.aliases || {})]);
+    const lint = lintSketch(code, [...SKETCH_NAMES, ...Object.keys(B.aliases || {})], B);
     for (const w of lint.warnings) pushSerial(`Warning, line ${w.line}: ${w.msg}\n`, 'warn');
     if (lint.errors.length) {
       rt.current?.stop(); rt.current = null;
@@ -259,6 +271,7 @@ export function IDE({ active }) {
     let l = defaultLayout(boardId, ex.parts || []);
     if (ex.demo) l = componentDemo(l);
     if (ex.rgb) l = rgbDemo(l, ex.rgb);
+    if (ex.game) l = gameDemo(l);
     stop(); circuit.reset(); setEnv({}); setLesson(null);
     commit(l);
     const filled = fillSketch(ex.code, sketchPins(l, netlist(l)));

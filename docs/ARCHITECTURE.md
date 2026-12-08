@@ -22,7 +22,8 @@ src/
     bench.js         Wiring bench canvas: drawing, dragging, wiring, selection, failure effects
     router.js        Automatic wire routing (A* on a grid, right angles only)
     circuit.js       Electrical solver for the Maker bench, board power and pin damage
-    runtime.js       Arduino C++ to JavaScript translation and the simulated board API
+    cpp.js           Arduino C++ to JavaScript translator (preprocessor, types, C maths), line for line
+    runtime.js       The simulated board: core functions, display, libraries, EEPROM, sound hooks
     lint.js          Beginner code checker and friendly error messages
     highlight.js     Syntax colouring for the code editor
     examples.js      Example sketches and the circuits they need
@@ -70,15 +71,32 @@ The bench draws the board, parts and wires on a canvas with a pan and zoom camer
 
 The same nodal analysis as the Simulator, run on the netlist. Board power pins and GPIO outputs are voltage sources with a small internal resistance; `INPUT_PULLUP` is a 45 kΩ pull-up; sensors drive their outputs from their settings. The 555 and the logic chips reuse the Simulator's `blocks.js` models through a small adapter, so both benches behave the same. `digitalRead` and `analogRead` read the real node voltage, so a floating pin or a weak divider behaves like the real thing. The board also has limits: a GPIO carrying too much current is warned about and then dies, and a supply short trips the board like a fuse until the short is removed.
 
-### Sketch runtime: `runtime.js`
+### Translator: `cpp.js`
 
-`transpile()` turns the sketch into JavaScript with a series of rewrites: `#define` becomes `const`, typed declarations become `let`, functions become `async`, and calls to `delay`, `pulseIn` and the sketch's own functions get `await`. That lets `delay(500)` pause without blocking the page. The translated code keeps the same line numbers as the sketch, so runtime errors point at the student's own line.
+`translate()` turns an Arduino sketch into async JavaScript in passes, and every pass keeps the number of lines, so an error points at the student's own line:
 
-`createRuntime()` provides the Arduino API: pins, ADC, `millis`, `Serial` (with baud-rate mismatch shown as garbled text), the SSD1306 display drawn into a 128 × 64 bitmap, `Servo` and `DHT`. Every pin call goes to the circuit solver.
+1. **Mask** strings, chars and comments, so later passes never touch their contents.
+2. **Preprocessor:** `#include` (checked against the libraries the simulator has), `#define` constants and function-like macros, `#ifdef` / `#if` / `#else` with the board's own defines (`ESP32`, `__AVR__` …), and `\` line joins.
+3. **Types:** `enum` and `enum class`, `struct` and `class` (fields with defaults, constructors with initializer lists, methods, inheritance, methods written outside the class), `typedef` and `using`.
+4. **Functions and declarations:** prototypes are dropped; functions become `async`; static locals move to globals of their own; every declaration gets a C default (0, "", false), arrays of any shape are filled, `char` arrays and `char*` become char buffers, objects of library classes (`Adafruit_SSD1306`, U8g2, `Servo`, `DHT`, `NewPing`, `Preferences`) come from the runtime.
+5. **C semantics:** integer division (`7 / 2` is 3), casts (`(int)`, `int()`, `(byte)`), wrap-around on narrow types (a `byte` at 256 is 0, an Uno `int` at 32768 is −32768), `char` as a number that prints as a letter, floats that print with two decimals, Arduino `String` methods that change the string in place.
+6. **Waiting and loops:** `delay`, the sketch's own functions and methods, and library calls that take real time (sending a display frame) are awaited; every `while`, `for` and `do` loop yields to the page, so `while (true);` never freezes the browser.
+
+What it cannot run is refused at Upload with the line and a plain reason: `goto`, templates, unions, lambdas, function pointers, reference parameters to numbers, FreeRTOS tasks, network libraries and libraries for parts the bench does not have.
+
+### Board runtime: `runtime.js`
+
+`createRuntime()` runs the translation against the simulated board: pins, ADC and its resolution, PWM (`analogWrite`, ESP32 `ledc` in both the core 2 and core 3 forms, `dacWrite`), `tone` / `noTone` (the IDE plays the pitch), interrupts (polled for edges), `pulseIn`, `shiftOut`, `millis`, `Serial` (with baud-rate mismatch shown as garbled text, `parseInt`, `readStringUntil`, `serialEvent`), `Wire` (an I2C scan finds the display), EEPROM and `Preferences` (kept in the browser, like flash), `ESP.restart()`, C string and maths functions, and `sprintf` (which prints `?` for `%f` on AVR boards, like the real library).
+
+The display is a 1-bit framebuffer with the Adafruit GFX drawing routines (lines, circles, triangles, rounded rectangles, bitmaps, the classic 5×7 font, rotation, inversion, scrolling) and a U8g2 front end on the same panel. Sending a frame takes as long as the real I2C bus (about 24 ms at 400 kHz), which sets a game's frame rate.
+
+### Tests: `tests/`
+
+`node tests/run-sketches.mjs` runs about sixty sketches (language features, official Arduino examples, each library) through the real translator and runtime and checks their serial output against what a real board prints. `node tests/run-examples.mjs` runs every built-in example and lesson on every board. Run both after changing `cpp.js` or `runtime.js`.
 
 ### Code checking and colouring: `lint.js` and `highlight.js`
 
-Before upload, `lintSketch` reads the original source and reports beginner mistakes with exact line numbers: missing semicolons, unmatched or unclosed brackets, unclosed quotes, wrong capital letters on known names (`digitalwrite`), a missing `setup` or `loop`, and warnings for `=` inside a condition or a stray `;` after `if (...)`. `friendlyError` rewrites runtime errors in plain words.
+Before upload, `lintSketch` reads the original source and reports beginner mistakes with exact line numbers, then runs the real translator so anything the simulator cannot run is reported too: missing semicolons, unmatched or unclosed brackets, unclosed quotes, wrong capital letters on known names (`digitalwrite`), a missing `setup` or `loop`, and warnings for `=` inside a condition or a stray `;` after `if (...)`. `friendlyError` rewrites runtime errors in plain words.
 
 `highlight.js` splits the sketch into tokens (comments, strings, numbers, `#` lines, keywords, types, Arduino functions, objects, constants, the student's own functions, variables, operators and punctuation). The editor draws them in colour on a layer under a transparent textarea, so typing, selection and undo stay native.
 
@@ -99,7 +117,7 @@ A `.cbench` file is JSON:
 ## Adding things
 
 - **A Simulator part:** add it to `TYPES` and `TOOLS` in `engine.js`, stamp it in the solver, compute its current and stress, and draw it.
-- **A Maker part:** add it to `PARTS` in `boards.js` (size, pins, starting settings) and to `MODULES` or `COMPONENTS`; stamp it in `circuit.js` if it is electrical; draw it in `bench.js`; add its controls in the parts panel in `IDE.jsx`; and add any library calls it needs to `runtime.js` (and their names to `SKETCH_NAMES` so the checker knows them).
+- **A Maker part:** add it to `PARTS` in `boards.js` (size, pins, starting settings) and to `MODULES` or `COMPONENTS`; stamp it in `circuit.js` if it is electrical; draw it in `bench.js`; add its controls in the parts panel in `IDE.jsx`; and add any library calls it needs to `runtime.js` (and their names to `SKETCH_NAMES` so the checker knows them). A library that needs a new part goes from `NO_PART` to `SUPPORTED_LIBS` in `cpp.js`.
 - **A board:** add a function in `boards.js` that lists its pins in order around the board with their GPIO numbers, ADC pins, I2C pins, onboard LED, logic voltage and default pins for each part role, then add it to `BOARDS`.
 - **An example:** add an entry to `SKETCHES` in `examples.js` with the parts it needs and the code, using `{{NAME}}` placeholders for pins (filled from the wiring by `sketchPins`).
 - **A level:** see [MISSIONS.md](MISSIONS.md).

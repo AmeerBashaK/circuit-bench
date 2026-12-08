@@ -480,6 +480,821 @@ void loop() {
   delay(20);
 }
 ` },
+  dino: { name: 'Dino game: OLED, button and buzzer', parts: ['oled'], game: true, code: `// ESP32 Dino Run
+// Srasta Solutions, MIT License (see LICENSE)
+//
+// Hardware: {{BOARD}}, 128x64 SSD1306 I2C OLED, push button, passive buzzer.
+// On a real ESP32, use the arduino-esp32 core 3.x (tone() and noTone() are built in from 3.0).
+// Libraries: Adafruit GFX Library, Adafruit SSD1306.
+
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+// =====================================================
+// DISPLAY
+// =====================================================
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH,
+  SCREEN_HEIGHT,
+  &Wire,
+  -1
+);
+
+// =====================================================
+// PINS
+// =====================================================
+
+#define BUTTON_PIN {{BUTTON}}
+#define BUZZER_PIN {{BUZZER}}
+
+// =====================================================
+// GAME STATES
+// =====================================================
+
+enum GameState {
+  WAITING,
+  PLAYING,
+  GAME_OVER
+};
+
+GameState gameState = WAITING;
+
+// =====================================================
+// DINO
+// =====================================================
+
+// Sprite size. Must match the bitmap data below (24 x 24 pixels).
+#define DINO_WIDTH 24
+#define DINO_HEIGHT 24
+
+// The last sprite row is empty, so the feet sit on row 22.
+// With the ground line at y = 63, the sprite top stays at y = 40.
+const float DINO_GROUND_Y = 40;
+
+int dinoX = 15;
+float dinoY = DINO_GROUND_Y;
+
+bool isJumping = false;
+
+float dinoVelocity = 0;
+
+const float GRAVITY = 0.8;
+const float JUMP_FORCE = -7.5;
+
+int animationFrame = 0;
+
+// =====================================================
+// CACTUS
+// =====================================================
+
+float cactusX = 128;
+int cactusY = 46;
+
+const int CACTUS_WIDTH = 8;
+const int CACTUS_HEIGHT = 17;
+
+// =====================================================
+// GAME
+// =====================================================
+
+int score = 0;
+
+float gameSpeed = 2.5;
+
+unsigned long animationTimer = 0;
+
+// =====================================================
+// BUTTON DEBOUNCE
+// =====================================================
+
+bool lastButtonState = HIGH;
+
+unsigned long lastButtonPress = 0;
+
+const unsigned long debounceDelay = 150;
+
+// =====================================================
+// DINO SPRITES (24 x 24, 3 bytes per row)
+// =====================================================
+
+// Running frame 1
+
+const unsigned char dinoFrame1[] PROGMEM = {
+
+  0b00000000, 0b00011111, 0b11100000,
+  0b00000000, 0b00111111, 0b11110000,
+  0b00000000, 0b01111111, 0b11110000,
+  0b00000000, 0b01111111, 0b11110000,
+  0b00000000, 0b01110000, 0b00000000,
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b01111111, 0b11100000,
+
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b00111111, 0b11000000,
+
+  0b00000000, 0b00111111, 0b11000000,
+  0b00000000, 0b00111111, 0b11000000,
+  0b00000000, 0b00111111, 0b11000000,
+
+  0b00000000, 0b00111111, 0b10000000,
+  0b00000000, 0b00111111, 0b10000000,
+
+  0b00000000, 0b00110011, 0b00000000,
+  0b00000000, 0b00110011, 0b00000000,
+  0b00000000, 0b00110011, 0b00000000,
+
+  0b00000000, 0b01100011, 0b00000000,
+  0b00000000, 0b11000011, 0b00000000,
+  0b00000000, 0b11000011, 0b00000000,
+  0b00000000, 0b00000000, 0b00000000
+};
+
+// Running frame 2
+
+const unsigned char dinoFrame2[] PROGMEM = {
+
+  0b00000000, 0b00011111, 0b11100000,
+  0b00000000, 0b00111111, 0b11110000,
+  0b00000000, 0b01111111, 0b11110000,
+  0b00000000, 0b01111111, 0b11110000,
+  0b00000000, 0b01110000, 0b00000000,
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b01111111, 0b11100000,
+
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b01111111, 0b11100000,
+  0b00000000, 0b00111111, 0b11000000,
+
+  0b00000000, 0b00111111, 0b11000000,
+  0b00000000, 0b00111111, 0b11000000,
+  0b00000000, 0b00111111, 0b11000000,
+
+  0b00000000, 0b00111111, 0b10000000,
+  0b00000000, 0b00111111, 0b10000000,
+
+  0b00000000, 0b00110011, 0b00000000,
+  0b00000000, 0b00110011, 0b00000000,
+
+  0b00000000, 0b00110011, 0b00000000,
+  0b00000000, 0b01100011, 0b00000000,
+
+  0b00000000, 0b11000011, 0b00000000,
+  0b00000000, 0b11000011, 0b00000000,
+  0b00000000, 0b00000000, 0b00000000
+};
+
+
+// =====================================================
+// SETUP
+// =====================================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  // Button
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  // Buzzer
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  // OLED
+  {{WIRE_BEGIN}};
+  Wire.setClock(400000);  // faster I2C, smoother frames
+
+  if (!display.begin(
+        SSD1306_SWITCHCAPVCC,
+        0x3C
+      )) {
+
+    Serial.println("OLED not found!");
+
+    while (true);
+  }
+
+  display.clearDisplay();
+  display.display();
+
+  showStartScreen();
+}
+
+
+// =====================================================
+// MAIN LOOP
+// =====================================================
+
+void loop() {
+
+  handleButton();
+
+  if (gameState == PLAYING) {
+
+    updateGame();
+
+    drawGame();
+  }
+
+  else if (gameState == WAITING) {
+
+    showStartScreen();
+  }
+
+  else if (gameState == GAME_OVER) {
+
+    showGameOverScreen();
+  }
+}
+
+
+// =====================================================
+// BUTTON HANDLING
+// =====================================================
+
+void handleButton() {
+
+  bool buttonState = digitalRead(BUTTON_PIN);
+
+
+  // Detect button press
+
+  if (lastButtonState == HIGH &&
+      buttonState == LOW) {
+
+    if (millis() - lastButtonPress > debounceDelay) {
+
+      lastButtonPress = millis();
+
+
+      // ------------------------------------------------
+      // WAITING -> START GAME
+      // ------------------------------------------------
+
+      if (gameState == WAITING) {
+
+        startGame();
+      }
+
+
+      // ------------------------------------------------
+      // PLAYING -> JUMP
+      // ------------------------------------------------
+
+      else if (gameState == PLAYING) {
+
+        if (!isJumping) {
+
+          isJumping = true;
+
+          dinoVelocity = JUMP_FORCE;
+
+          playJumpSound();
+        }
+      }
+
+
+      // ------------------------------------------------
+      // GAME OVER -> RESTART
+      // ------------------------------------------------
+
+      else if (gameState == GAME_OVER) {
+
+        startGame();
+      }
+    }
+  }
+
+  lastButtonState = buttonState;
+}
+
+
+// =====================================================
+// START GAME
+// =====================================================
+
+void startGame() {
+
+  gameState = PLAYING;
+
+  score = 0;
+
+  gameSpeed = 2.5;
+
+  dinoX = 15;
+
+  dinoY = DINO_GROUND_Y;
+
+  dinoVelocity = 0;
+
+  isJumping = false;
+
+  cactusX = 128;
+
+  animationFrame = 0;
+
+  animationTimer = millis();
+
+  playStartSound();
+
+  display.clearDisplay();
+
+  display.display();
+}
+
+
+// =====================================================
+// UPDATE GAME
+// =====================================================
+
+void updateGame() {
+
+
+  // ---------------------------------------------------
+  // DINO PHYSICS
+  // ---------------------------------------------------
+
+  if (isJumping) {
+
+    dinoVelocity += GRAVITY;
+
+    dinoY += dinoVelocity;
+
+
+    // Ground
+
+    if (dinoY >= DINO_GROUND_Y) {
+
+      dinoY = DINO_GROUND_Y;
+
+      dinoVelocity = 0;
+
+      isJumping = false;
+    }
+  }
+
+
+  // ---------------------------------------------------
+  // MOVE CACTUS
+  // ---------------------------------------------------
+
+  cactusX -= gameSpeed;
+
+
+  // ---------------------------------------------------
+  // CACTUS PASSED
+  // ---------------------------------------------------
+
+  if (cactusX < -CACTUS_WIDTH) {
+
+    cactusX = 128;
+
+    score++;
+
+
+    // Increase difficulty
+
+    gameSpeed += 0.15;
+
+
+    // Maximum speed
+
+    if (gameSpeed > 6) {
+
+      gameSpeed = 6;
+    }
+
+
+    // Optional score sound
+
+    playScoreSound();
+  }
+
+
+  // ---------------------------------------------------
+  // DINO ANIMATION
+  // ---------------------------------------------------
+
+  if (millis() - animationTimer > 120) {
+
+    animationTimer = millis();
+
+    animationFrame++;
+
+
+    if (animationFrame > 1) {
+
+      animationFrame = 0;
+    }
+  }
+
+
+  // ---------------------------------------------------
+  // COLLISION
+  // ---------------------------------------------------
+
+  if (checkCollision()) {
+
+    gameState = GAME_OVER;
+
+    playGameOverSound();
+  }
+}
+
+
+// =====================================================
+// COLLISION DETECTION
+// =====================================================
+
+bool checkCollision() {
+
+  int dinoLeft = dinoX + 2;
+
+  int dinoRight =
+    dinoX + DINO_WIDTH - 2;
+
+  int dinoTop = (int)dinoY + 2;
+
+  int dinoBottom =
+    (int)dinoY + DINO_HEIGHT - 1;
+
+
+  int cactusLeft = (int)cactusX;
+
+  int cactusRight =
+    (int)cactusX + CACTUS_WIDTH;
+
+  int cactusTop = cactusY;
+
+  int cactusBottom =
+    cactusY + CACTUS_HEIGHT;
+
+
+  if (dinoRight > cactusLeft &&
+      dinoLeft < cactusRight &&
+      dinoBottom > cactusTop &&
+      dinoTop < cactusBottom) {
+
+    return true;
+  }
+
+
+  return false;
+}
+
+
+// =====================================================
+// DRAW GAME
+// =====================================================
+
+void drawGame() {
+
+  display.clearDisplay();
+
+
+  // ---------------------------------------------------
+  // GROUND
+  // ---------------------------------------------------
+
+  display.drawLine(
+    0,
+    63,
+    127,
+    63,
+    SSD1306_WHITE
+  );
+
+
+  // ---------------------------------------------------
+  // DINO
+  // ---------------------------------------------------
+
+  if (animationFrame == 0) {
+
+    display.drawBitmap(
+      dinoX,
+      (int)dinoY,
+      dinoFrame1,
+      DINO_WIDTH,
+      DINO_HEIGHT,
+      SSD1306_WHITE
+    );
+
+  }
+
+  else {
+
+    display.drawBitmap(
+      dinoX,
+      (int)dinoY,
+      dinoFrame2,
+      DINO_WIDTH,
+      DINO_HEIGHT,
+      SSD1306_WHITE
+    );
+  }
+
+
+  // ---------------------------------------------------
+  // CACTUS
+  // ---------------------------------------------------
+
+  drawCactus(
+    (int)cactusX,
+    cactusY
+  );
+
+
+  // ---------------------------------------------------
+  // SCORE
+  // ---------------------------------------------------
+
+  display.setTextSize(1);
+
+  display.setTextColor(
+    SSD1306_WHITE
+  );
+
+  display.setCursor(
+    95,
+    2
+  );
+
+  display.print(score);
+
+
+  display.display();
+}
+
+
+// =====================================================
+// DRAW CACTUS
+// =====================================================
+
+void drawCactus(
+  int x,
+  int y
+) {
+
+  // Main stem
+
+  display.fillRect(
+    x + 3,
+    y,
+    4,
+    17,
+    SSD1306_WHITE
+  );
+
+
+  // Left branch
+
+  display.fillRect(
+    x,
+    y + 6,
+    4,
+    3,
+    SSD1306_WHITE
+  );
+
+  display.fillRect(
+    x,
+    y + 4,
+    3,
+    5,
+    SSD1306_WHITE
+  );
+
+
+  // Right branch
+
+  display.fillRect(
+    x + 7,
+    y + 3,
+    4,
+    3,
+    SSD1306_WHITE
+  );
+
+  display.fillRect(
+    x + 8,
+    y + 1,
+    3,
+    5,
+    SSD1306_WHITE
+  );
+}
+
+
+// =====================================================
+// START SCREEN
+// =====================================================
+
+void showStartScreen() {
+
+  display.clearDisplay();
+
+
+  // Title
+
+  display.setTextColor(
+    SSD1306_WHITE
+  );
+
+  display.setTextSize(2);
+
+  display.setCursor(
+    22,
+    8
+  );
+
+  display.println("DINO");
+
+
+  // Instruction
+
+  display.setTextSize(1);
+
+  display.setCursor(
+    30,
+    35
+  );
+
+  display.println(
+    "CLICK TO START"
+  );
+
+
+  // Ground
+
+  display.drawLine(
+    0,
+    63,
+    127,
+    63,
+    SSD1306_WHITE
+  );
+
+
+  display.display();
+
+  delay(100);
+}
+
+
+// =====================================================
+// GAME OVER SCREEN
+// =====================================================
+
+void showGameOverScreen() {
+
+  display.clearDisplay();
+
+
+  // GAME OVER
+
+  display.setTextColor(
+    SSD1306_WHITE
+  );
+
+  display.setTextSize(2);
+
+  display.setCursor(
+    16,
+    5
+  );
+
+  display.println(
+    "GAME OVER"
+  );
+
+
+  // SCORE
+
+  display.setTextSize(1);
+
+  display.setCursor(
+    42,
+    30
+  );
+
+  display.print(
+    "SCORE: "
+  );
+
+  display.print(score);
+
+
+  // Restart instruction
+
+  display.setCursor(
+    25,
+    47
+  );
+
+  display.println(
+    "CLICK TO START"
+  );
+
+
+  display.display();
+
+  delay(100);
+}
+
+
+// =====================================================
+// SOUND FUNCTIONS
+// =====================================================
+
+
+// -----------------------------------------------------
+// GAME START SOUND
+// -----------------------------------------------------
+
+void playStartSound() {
+
+  tone(
+    BUZZER_PIN,
+    700,
+    100
+  );
+
+  delay(120);
+
+  tone(
+    BUZZER_PIN,
+    1000,
+    150
+  );
+
+  delay(180);
+
+  noTone(BUZZER_PIN);
+}
+
+
+// -----------------------------------------------------
+// JUMP SOUND
+// -----------------------------------------------------
+
+void playJumpSound() {
+
+  tone(
+    BUZZER_PIN,
+    1200,
+    60
+  );
+}
+
+
+// -----------------------------------------------------
+// SCORE SOUND
+// -----------------------------------------------------
+
+void playScoreSound() {
+
+  tone(
+    BUZZER_PIN,
+    900,
+    40
+  );
+}
+
+
+// -----------------------------------------------------
+// GAME OVER SOUND
+// -----------------------------------------------------
+
+void playGameOverSound() {
+
+  tone(
+    BUZZER_PIN,
+    500,
+    200
+  );
+
+  delay(220);
+
+  tone(
+    BUZZER_PIN,
+    250,
+    400
+  );
+
+  delay(420);
+
+  noTone(BUZZER_PIN);
+}
+` },
 };
 
 export function fillSketch(code, pins) {
