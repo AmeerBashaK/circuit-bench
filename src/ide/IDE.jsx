@@ -452,13 +452,17 @@ export function IDE({ active }) {
             <Menu.Root>
               <Menu.Trigger render={<Button size="sm" />}>+ Module</Menu.Trigger>
               <Menu.Content align="start">
-                {MODULES.map((t) => <Menu.Item key={t} onClick={() => addPart(t)} hint={PARTS[t].model}>{PARTS[t].name}</Menu.Item>)}
+                <div className="menu-scroll">
+                  {MODULES.map((t) => <Menu.Item key={t} onClick={() => addPart(t)} hint={PARTS[t].model}>{PARTS[t].name}</Menu.Item>)}
+                </div>
               </Menu.Content>
             </Menu.Root>
             <Menu.Root>
               <Menu.Trigger render={<Button size="sm" />}>+ Component</Menu.Trigger>
               <Menu.Content align="start">
-                {COMPONENTS.map((t) => <Menu.Item key={t} onClick={() => addPart(t)} hint={PARTS[t].model}>{PARTS[t].name}</Menu.Item>)}
+                <div className="menu-scroll">
+                  {COMPONENTS.map((t) => <Menu.Item key={t} onClick={() => addPart(t)} hint={PARTS[t].model}>{PARTS[t].name}</Menu.Item>)}
+                </div>
               </Menu.Content>
             </Menu.Root>
             <Button size="sm" onClick={() => addPart('rail')} title="Add a + / − power rail">+ Power rail</Button>
