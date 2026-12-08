@@ -32,3 +32,9 @@ It is a single HTML file with no build step. Open `index.html` in a browser, or 
 | R | Rotate the transistor |
 | Space | Pause or run |
 | Esc | Back to the select tool |
+
+## License
+
+Copyright 2026 AmeerBashaK. Licensed under the [Apache License, Version 2.0](LICENSE).
+
+If you redistribute this project or build on it, you must keep the [NOTICE](NOTICE) file and its credit to the original author, as Section 4(d) of the license requires.
