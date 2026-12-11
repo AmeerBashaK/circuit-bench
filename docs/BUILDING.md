@@ -29,6 +29,8 @@ The build uses relative paths (`base: './'` in `vite.config.js`), so it works fr
 ```
 node tests/run-sketches.mjs     # the C++ translator and runtime, checked against what a real board prints
 node tests/run-examples.mjs     # every built-in example and lesson, on every board
+node tests/run-simulator.mjs    # every mission won by its reference solution, and part models in real circuits
+node tests/run-ide-parts.mjs    # the Maker IDE motor rig (battery, L298N, TT motor)
 ```
 
 ## Windows app (EXE)

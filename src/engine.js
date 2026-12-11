@@ -54,7 +54,8 @@ for (const [k, b] of Object.entries(BLOCKS)) if (b.dial) DIALS[k] = [b.dial.key,
 export const MORE_PARTS = [['buzzer', 'Buzzer'], ['photo', 'Photoresistor (LDR)'], ['ntc', 'Thermistor (NTC)'], ['pot', 'Potentiometer'], ['rgb', 'RGB LED (4-leg)'],
   null, ['pir', 'PIR motion sensor'], ['sonar', 'Ultrasonic sensor'], ['ir', 'IR obstacle sensor'], ['touch', 'Touch sensor'], ['gas', 'Gas sensor (MQ-2)'],
   ['ldr', 'Light sensor module'], ['soil', 'Soil moisture sensor'], ['dht', 'DHT11 temp + humidity'],
-  null, ['ic555', '555 timer'], ['ic7400', '74HC00 quad NAND'], ['ic7402', '74HC02 quad NOR'], ['ic7404', '74HC04 hex NOT'], ['ic7408', '74HC08 quad AND'], ['ic7432', '74HC32 quad OR'], ['ic7486', '74HC86 quad XOR']];
+  null, ['ic555', '555 timer'], ['ic7400', '74HC00 quad NAND'], ['ic7402', '74HC02 quad NOR'], ['ic7404', '74HC04 hex NOT'], ['ic7408', '74HC08 quad AND'], ['ic7432', '74HC32 quad OR'], ['ic7486', '74HC86 quad XOR'],
+  null, ['motor', 'TT gear motor'], ['l298n', 'L298N motor driver']];
 export const TOOLS = [
   ['select', 'Select', 'Q'], ...(touchUI ? [['pan', 'Pan', 'H']] : []), ['delete', 'Delete', 'X'], null,
   ['wire', 'Wire', '1'], ['resistor', 'Resistor', '2'], ['capacitor', 'Capacitor', '3'], ['diode', 'Diode', '4'],

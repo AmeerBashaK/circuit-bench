@@ -23,16 +23,18 @@ class Heap {
 
 /**
  * Returns Map(wireId -> [[gx, gy], ...]) in grid units, pin to pin. Wires it cannot route are left out.
- * Earlier wires can fence later ones in, so failed wires are moved to the front and everything is re-routed.
+ * Earlier wires can fence later ones in, so the wires that failed, or only fitted by bending the rules (crossing at a
+ * joint, sharing a run), move to the front and everything is routed again. The cleanest result wins.
  */
 export function routeAll(layout) {
   let order = layout.wires, best = null;
-  for (let pass = 0; pass < 4; pass++) {
+  const score = (r) => r.size * 1000 - [...r.values()].filter((p) => p.relaxed).length;
+  for (let pass = 0; pass < 6; pass++) {
     const r = routeOnce(layout, order);
-    if (!best || r.size > best.size) best = r;
-    if (r.size === layout.wires.length) break;
-    const failed = order.filter((w) => !r.has(w.id));
-    order = [...failed, ...order.filter((w) => r.has(w.id))];
+    if (!best || score(r) > score(best)) best = r;
+    const bad = order.filter((w) => !r.has(w.id) || r.get(w.id).relaxed);
+    if (!bad.length) break;
+    order = [...bad, ...order.filter((w) => !bad.includes(w))];
   }
   return best;
 }
@@ -135,15 +137,19 @@ function makeEnv(layout) {
   const add = (m, key, ends) => { if (!m.has(key)) m.set(key, new Set()); for (const e of ends) m.get(key).add(e); };
   const foreign = (m, key, ownKeys) => { const s = m.get(key); if (!s) return false; for (const e of s) if (ownKeys.has(e)) return false; return true; };
   const used = (x, y, d, ownKeys) => { const [t, key] = edge(x, y, d); return foreign(t === 'H' ? usedH : usedV, key, ownKeys); };
+  /** Another wire runs through this point. Turning here would put a corner on that wire, which reads as a joint. */
+  const passedBy = (x, y, ownKeys) => foreign(usedH, k(x, y), ownKeys) || foreign(usedH, k(x - 1, y), ownKeys) || foreign(usedV, k(x, y), ownKeys) || foreign(usedV, k(x, y - 1), ownKeys);
   const mark = (x, y, d, ends) => { const [t, key] = edge(x, y, d); add(t === 'H' ? usedH : usedV, key, ends); };
 
   // Each wired pin's exit stub belongs to that pin, so other wires cannot run along it.
-  const reserved = new Map(), wiredPts = new Set();
+  const reserved = new Map(), wiredPts = new Set(), stubEnd = new Map();
   for (const w of layout.wires) for (const key of [w.a, w.b]) {
     const p = pins.get(key); if (!p) continue;
     wiredPts.add(k(p.ax, p.ay));
     const d = SIDE_DIR[p.side] ?? 3, [, ek] = edge(p.ax, p.ay, d);
     reserved.set(`${d % 2 ? 'V' : 'H'}${ek}`, k(p.ax, p.ay));
+    // The point just in front of a wired pin is where its own wire turns: keep other wires off it.
+    stubEnd.set(k(p.ax + DIRS[d][0], p.ay + DIRS[d][1]), k(p.ax, p.ay));
   }
   const markPath = (path, ends) => {
     for (let i = 1; i < path.length; i++) {
@@ -161,7 +167,11 @@ function makeEnv(layout) {
   return { pins, blocked, route, markPath, nearestOpen };
 
   // Strict first; if the wire is fenced in, allow the least overlap needed so it still lands on 90° turns.
-  function route(a, b, budget = MAX_EXPAND) { return search(a, b, false, budget) || search(a, b, true, budget); }
+  function route(a, b, budget = MAX_EXPAND) {
+    const strict = search(a, b, false, budget); if (strict) return strict;
+    const loose = search(a, b, true, budget); if (loose) loose.relaxed = true;
+    return loose;
+  }
 
   function search(a, b, relax, budget) {
     const da = SIDE_DIR[a.side] ?? 3, db = SIDE_DIR[b.side] ?? 3;
@@ -190,13 +200,16 @@ function makeEnv(layout) {
         if (d === (n.d + 2) % 4) continue;
         const nx = n.x + DIRS[d][0], ny = n.y + DIRS[d][1], goal = nx === gx && ny === gy;
         if (!passable(nx, ny, goal)) continue;
-        const busy = used(n.x, n.y, d, ownKeys) || (!goal && foreign(corners, k(nx, ny), ownKeys));
+        const busy = used(n.x, n.y, d, ownKeys) || (!goal && foreign(corners, k(nx, ny), ownKeys)) || (d !== n.d && passedBy(n.x, n.y, ownKeys))
+          || (goal && arrive >= 0 && d !== arrive && passedBy(nx, ny, ownKeys)); // the last turn, into the pin's stub
         if (busy && !relax) continue;
         // A wire may hop over an empty rail hole only going straight up or down: never along the row, never turning on it.
         if (rail.has(k(nx, ny)) && !goal && !own.has(k(nx, ny)) && d % 2 === 0) continue;
         if (rail.has(k(n.x, n.y)) && !own.has(k(n.x, n.y)) && d !== n.d) continue;
         const [et, ek] = edge(n.x, n.y, d), owner = reserved.get(`${et}${ek}`);
         if (owner && !own.has(owner) && !relax) continue;
+        const front = stubEnd.get(k(nx, ny));
+        if (front && !own.has(front) && !goal && !relax) continue;
         const key = k(nx, ny);
         let g = n.g + COST.step + (d !== n.d ? COST.bend : 0);
         if (rail.has(key) && !goal) g += COST.rail;

@@ -5,7 +5,7 @@ import { friendlyError, lintSketch } from './lint.js';
 import { tokenLines } from './highlight.js';
 import { touchUI } from '../platform.js';
 import { SKETCHES, fillSketch } from './examples.js';
-import { canRotate, turns, BOARDS, BOARD_ITEMS, CAPS, CAP_VOLTS, COMPONENTS, RAIL_LENGTHS, railHoles, resizeRail, MODULES, PARTS, RESISTORS, componentDemo, gameDemo, rgbDemo, defaultLayout, fmtR, netlist, newId, partLabels, propsOf, sketchPins } from './boards.js';
+import { canRotate, turns, BOARDS, BOARD_ITEMS, CAPS, CAP_VOLTS, COMPONENTS, RAIL_LENGTHS, railHoles, resizeRail, MODULES, PARTS, RESISTORS, componentDemo, gameDemo, motorDemo, rgbDemo, defaultLayout, fmtR, netlist, newId, partLabels, propsOf, sketchPins } from './boards.js';
 import { createCircuit } from './circuit.js';
 import { LESSONS, LESSON_ITEMS } from './lessons.js';
 import { LEDC } from '../models.js';
@@ -24,7 +24,7 @@ const USE_HINT = {
   ir: 'Click it to put an object in front', pot: 'Scroll on it to turn the knob', ldr: 'Scroll on it to change the light',
   soil: 'Scroll on it to make the soil wetter or drier', sonar: 'Scroll on it to move the object nearer or further',
   dht: 'Scroll on it to change the temperature (Shift + scroll: humidity)',
-  gas: 'Scroll on it to add or clear gas in the air', photo: 'Scroll on it to change the light', ntc: 'Scroll on it to warm it up or cool it down', meter: 'Choose volts, amps or ohms in the Parts panel', touch: 'Hold the mouse on it to touch it',
+  gas: 'Scroll on it to add or clear gas in the air', motor: 'Scroll on it to put load on the wheel', l298n: 'Set its jumpers in the Parts panel', batt: 'Choose its voltage in the Parts panel', photo: 'Scroll on it to change the light', ntc: 'Scroll on it to warm it up or cool it down', meter: 'Choose volts, amps or ohms in the Parts panel', touch: 'Hold the mouse on it to touch it',
 };
 const BAUDS = [9600, 57600, 115200].map((b) => ({ value: b, label: `${b} baud` }));
 const SKETCH_ITEMS = Object.entries(SKETCHES).map(([value, s]) => ({ value, label: s.name }));
@@ -272,6 +272,7 @@ export function IDE({ active }) {
     if (ex.demo) l = componentDemo(l);
     if (ex.rgb) l = rgbDemo(l, ex.rgb);
     if (ex.game) l = gameDemo(l);
+    if (ex.motor) l = motorDemo(l);
     stop(); circuit.reset(); setEnv({}); setLesson(null);
     commit(l);
     const filled = fillSketch(ex.code, sketchPins(l, netlist(l)));
@@ -427,6 +428,7 @@ export function IDE({ active }) {
     else if (o.type === 'gas') bump('gas', 2, 0, 100);
     else if (o.type === 'photo') bump('light', 5, 0, 100);
     else if (o.type === 'ntc') bump('temp', 2, -10, 80);
+    else if (o.type === 'motor') bump('load', 10, 0, 100);
   };
   const wave = (id) => {
     clearTimeout(timers.current[id]); setPartEnv(id, { motion: true });
@@ -633,6 +635,14 @@ function PartRow({ part, env, pinLabel, selected, label, state, onRepair, setPro
       {obj.type === 'button' && <Button size="sm" onPointerDown={() => set({ pressed: true })} onPointerUp={() => set({ pressed: false })} onPointerLeave={() => env.pressed && set({ pressed: false })}>{env.pressed ? 'Pressed' : 'Hold to press'}</Button>}
       {obj.type === 'toggle' && <Switch checked={!!env.on} onCheckedChange={(v) => set({ on: v })}>Switch on</Switch>}
       {obj.type === 'pot' && <Slider label={`Knob · ${env.pos}%`} thumbLabel="Potentiometer position" min={0} max={100} value={env.pos} hideScale onValueChange={(v) => set({ pos: v })} />}
+      {obj.type === 'motor' && <><Slider label={`Load on the wheel · ${env.load ?? 0}%`} thumbLabel="Load" min={0} max={100} value={env.load ?? 0} hideScale onValueChange={(v) => set({ load: v })} /><span className="mh-micro">{s.failed ? 'BURNED OUT' : `${Math.round(Math.abs(s.rpm || 0))} RPM${(s.rpm || 0) < -0.5 ? ', reverse' : ''} · ${mA(s.I)}`}</span></>}
+      {obj.type === 'batt' && <Select items={[3.7, 5, 6, 7.4, 9, 11.1, 12].map((v) => ({ value: v, label: `${v} V` }))} value={pr.V} onValueChange={(v) => setProps({ V: v })} aria-label="Battery voltage" />}
+      {obj.type === 'l298n' && <>
+        <Select items={[{ value: true, label: 'ENA jumper on (always enabled)' }, { value: false, label: 'ENA jumper off (drive ENA)' }]} value={pr.jumperA} onValueChange={(v) => setProps({ jumperA: v })} aria-label="ENA jumper" />
+        <Select items={[{ value: true, label: 'ENB jumper on (always enabled)' }, { value: false, label: 'ENB jumper off (drive ENB)' }]} value={pr.jumperB} onValueChange={(v) => setProps({ jumperB: v })} aria-label="ENB jumper" />
+        <Select items={[{ value: true, label: '5V jumper on (regulator feeds 5V)' }, { value: false, label: '5V jumper off (feed 5 V in)' }]} value={pr.reg} onValueChange={(v) => setProps({ reg: v })} aria-label="5V regulator jumper" />
+        <span className="mh-micro">{s.failed ? 'BURNED OUT' : !s.logic ? 'No logic power: 7 V or more on 12V with the 5V jumper on, or 5 V into the 5V pin' : `Motor A ${s.modeA} · Motor B ${s.modeB}`}</span>
+      </>}
       {obj.type === 'buzzer' && <span className="mh-micro">{(s.I || 0) > 0.005 ? 'BEEPING' : 'SILENT'} · {mA(s.I)}</span>}
       {s.failed && <Button size="sm" onClick={onRepair}>Repair</Button>}
     </section>

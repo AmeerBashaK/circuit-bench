@@ -4,6 +4,7 @@
 import { BOARDS, pinsOf, propsOf } from './boards.js';
 import { LEDC, QVC, VT, dcalc, dlimit, dpar, pnj, qcalc } from '../models.js';
 import { BLOCKS, ntcR, photoR } from '../blocks.js';
+import { SHARED } from './boards.js';
 
 const R_PWR = 0.3, R_GPIO = 30, R_PULL = 45000, R_MODULE = 200, R_SENSOR = 10000;
 const GPIO_LIMIT = { esp32: 0.04, c3: 0.04, s3: 0.04, uno: 0.04, mega: 0.04, pico: 0.016 };
@@ -102,6 +103,7 @@ export function createCircuit({ get, onFail, onWarn }) {
           const [id, gd] = dcalc(v, m); sg(a, b, gd); si(a, b, id - gd * v);
           if (Math.abs(v - vraw) > 1e-9) conv = false;
         };
+        if (SHARED.includes(el.type)) { s.props = { ...BLOCKS[el.type].def?.(), ...pr, ...e }; if (!BLOCKS[el.type].stamp({ e: s, dt, vn, sg, si, pin: (n) => el.k(n) })) conv = false; continue; }
         switch (el.type) {
           case 'resistor': sg(el.k('1'), el.k('2'), 1 / Math.max(pr.R, 1e-3)); break;
           case 'buzzer': sg(el.k('+'), el.k('−'), 1 / 330); break;
@@ -116,8 +118,8 @@ export function createCircuit({ get, onFail, onWarn }) {
           case 'ntc': sg(el.k('1'), el.k('2'), 1 / ntcR(e.temp ?? 25)); break;
           // Multimeter: volts = 10 MΩ across, amps = 0.05 Ω in series, ohms = a 1 V source behind 1 kΩ.
           case 'meter': { const a = el.k('+'), b = el.k('COM'); if (pr.mode === 'A') sg(a, b, 20); else if (pr.mode === 'Ω') { sg(a, b, 1e-3); si(b, a, 1e-3); } else sg(a, b, 1e-7); break; }
-          case 'ic555': case 'ic7400': case 'ic7402': case 'ic7404': case 'ic7408': case 'ic7432': case 'ic7486':
-            if (!BLOCKS[el.type].stamp({ e: s, dt, vn, sg, si, pin: (n) => el.k(n) })) conv = false; break;
+          // A battery pack: its voltage behind 0.15 Ω of internal resistance.
+          case 'batt': { const g = 1 / 0.15; sg(el.k('+'), el.k('−'), g); si(el.k('−'), el.k('+'), g * (pr.V ?? 7.4)); break; }
           case 'rgbc': diode(el.k('R'), el.k('−'), true, 'red', 'vj'); diode(el.k('G'), el.k('−'), true, 'green', 'vj2'); diode(el.k('B'), el.k('−'), true, 'blue', 'vj3'); break;
           case 'relay': {
             // The module's driver transistor loads IN lightly; the coil draws about 70 mA while it is on.
@@ -221,8 +223,9 @@ export function createCircuit({ get, onFail, onWarn }) {
           else { s.I = 0; s.reading = `${v.toFixed(2)} V`; }
           break;
         }
-        case 'ic555': case 'ic7400': case 'ic7402': case 'ic7404': case 'ic7408': case 'ic7432': case 'ic7486':
+        case 'ic555': case 'ic7400': case 'ic7402': case 'ic7404': case 'ic7408': case 'ic7432': case 'ic7486': case 'l298n': case 'motor':
           BLOCKS[el.type].post({ e: s, dt, vn, sg, si, pin: (n) => el.k(n), heat: (r, rate) => heat(r, rate), fail: (msg) => fail(el.o, msg.replace(/^\S+ /, '')) }); break;
+        case 'batt': { const v = pd(el.k('+'), el.k('−')); s.Vd = v; s.I = ((pr.V ?? 7.4) - v) / 0.15; s.P = Math.abs(s.I * v); break; }
         default: break;
       }
       s.name = name;

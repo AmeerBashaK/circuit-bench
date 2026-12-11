@@ -10,7 +10,7 @@ src/
   App.jsx            Shell: header, mode tabs, Simulator and Missions panels, Settings, Inspector
   app.css            All layout and styling (Monohud provides the base components)
   engine.js          Simulator and Missions bench: parts, solver, canvas drawing, editing, undo
-  blocks.js          Multi-pin parts: potentiometer, 4-leg RGB LED, sensor modules, 555 timer, 74HC logic chips
+  blocks.js          Multi-pin parts: potentiometer, 4-leg RGB LED, sensor modules, 555 timer, 74HC logic chips, TT motor, L298N
   sound.js           Buzzer sound shared by both benches
   models.js          Device models shared by both solvers (diode/LED, transistor, LED colours)
   missions.js        The 150 levels, goal checks, truth-table and sequence tests, endless levels
@@ -43,6 +43,8 @@ packaging/
 - **Topology:** every terminal on the same grid point is one node. A wire is split wherever another terminal lands on it, so a wire passing over a junction connects to it. Wires are low-resistance parts in the solver, not merged nodes.
 - **Solver:** modified nodal analysis. Each step builds the conductance matrix, stamps every part, and solves it with LU decomposition. Diodes, LEDs and transistors are non-linear, so the step repeats (Newton-Raphson, with voltage limiting) until it converges. If a step does not converge (fast switching in an astable, say) it is retried as four shorter steps, up to three levels deep. Capacitors use backward Euler. Ground is the minus end of the first source.
 - **Chips:** `blocks.js` parts have named pins and their own `stamp` and `post` hooks. Chip outputs are Norton sources (a 25 Ω driver for the 74HC gates). A gate reads an input as HIGH above half its supply, and has a 1 MΩ leak so an open input settles LOW. The 555 compares THR and TRIG against CTRL (2/3 of VCC through its divider) and keeps its flip-flop state between steps; OUT and DIS follow it.
+- **TT gear motor:** a 6 Ω winding in series with a back-EMF of k·ω at the output shaft. Torque k·I drives a small inertia against gearbox friction and the load you set, so it spins up in about 0.15 s, gives about 200 RPM at 6 V with no load, slows under load and stalls at about 1 A. Over 9 V, or a long hard stall, burns the winding.
+- **L298N:** the real truth table per channel (EN HIGH and IN1 ≠ IN2 runs, IN1 = IN2 brakes, EN LOW coasts), logic HIGH above 2.3 V, about 2 V lost in the bipolar bridge, the onboard 5 V regulator (which needs about 7 V on 12V), the ENA/ENB and 5V jumpers, and a 2 A per channel limit. In the Maker IDE, PWM on ENA sets the motor's speed.
 - **Multimeter:** volts is 10 MΩ across the probes, amps is 0.05 Ω in series (fuse at 10 A), ohms drives 1 mA from a 1 V source and reads the drop. It does not count as a part in missions.
 - **Wire hops:** after building the topology, every pair of wires that crosses mid-span (with no terminal there) is listed; the later wire is drawn with a hop over the earlier one.
 - **Stress and failure:** every part compares its current or power against its rating. Above the rating, heat builds up over time; when it reaches the limit the part fails, its effect plays (sparks, smoke, a flash, a shake) and the solver treats it as open.
@@ -65,7 +67,7 @@ Every part except a board or a power rail can be turned in quarter turns (`rot` 
 
 ### Wiring bench: `bench.js` and `router.js`
 
-The bench draws the board, parts and wires on a canvas with a pan and zoom camera. Wires are routed by `router.js`: an A* search on the grid that only moves in straight lines, turns at right angles, avoids parts, and never lets two wires share a segment (crossing is allowed, and drawn with a hop). Routes are cached per layout, and a dragged part changes the layout once per grid step, so wires keep the same full routing while you drag as after you drop. When a part is turned, `placeTurned` tries spots around it and keeps the one where its wires route cheapest without clashing with other parts or pushing existing wires aside. The bench handles dragging parts and groups, drawing and re-pinning wires, box selection, using selected parts (clicking a switch, scrolling a knob), and the failure effects.
+The bench draws the board, parts and wires on a canvas with a pan and zoom camera. Wires are routed by `router.js`: an A* search on the grid that only moves in straight lines, turns at right angles, avoids parts, and never lets two wires share a segment (crossing is allowed, and drawn with a hop). A wire never turns on top of another wire, never passes through another wire's corner, and keeps off the point just in front of another wire's pin, so a corner never looks like a joint. Wires that only fit by bending these rules are routed again first, in a new order. Routes are cached per layout, and a dragged part changes the layout once per grid step, so wires keep the same full routing while you drag as after you drop. When a part is turned, `placeTurned` tries spots around it and keeps the one where its wires route cheapest without clashing with other parts or pushing existing wires aside. The bench handles dragging parts and groups, drawing and re-pinning wires, box selection, using selected parts (clicking a switch, scrolling a knob), and the failure effects.
 
 ### Electrical solver: `circuit.js`
 
@@ -92,7 +94,7 @@ The display is a 1-bit framebuffer with the Adafruit GFX drawing routines (lines
 
 ### Tests: `tests/`
 
-`node tests/run-sketches.mjs` runs about sixty sketches (language features, official Arduino examples, each library) through the real translator and runtime and checks their serial output against what a real board prints. `node tests/run-examples.mjs` runs every built-in example and lesson on every board. Run both after changing `cpp.js` or `runtime.js`.
+`node tests/run-simulator.mjs` builds every mission from its hidden reference solution and checks it is won, and checks the motor and L298N in real circuits. `node tests/run-ide-parts.mjs` drives the Maker IDE motor rig on three boards. `node tests/run-sketches.mjs` runs about sixty sketches (language features, official Arduino examples, each library) through the real translator and runtime and checks their serial output against what a real board prints. `node tests/run-examples.mjs` runs every built-in example and lesson on every board, and checks that each board's default pins exist and every example's wires route. Run both after changing `cpp.js` or `runtime.js`.
 
 ### Code checking and colouring: `lint.js` and `highlight.js`
 

@@ -257,6 +257,123 @@ const GATE_ICS = {
 };
 Object.assign(BLOCKS, GATE_ICS);
 
+/* ---------- TT gear motor ---------- */
+// The yellow robot-car motor: a small brushed DC motor behind a 1:48 plastic gearbox, rated 3 to 6 V.
+// Modelled at the output shaft as a 6 Ω winding in series with a back-EMF of k·ω: about 200 RPM and 0.15 A with no
+// load at 6 V, about 1 A when stalled. Torque k·I drives a small inertia against gearbox friction and the load you set,
+// so it spins up over about 0.15 s, slows under load, and reverses when the voltage does.
+const MOTOR = { R: 6, k: 0.244, J: 0.0015, Tf: 0.0366, b: 0.0004, Tstall: 0.244 };
+export const motorRpm = (w) => (w * 60) / (2 * Math.PI);
+export function motorStep(e, v, dt) {
+  const { R, k, J, Tf, b, Tstall } = MOTOR;
+  const w = e.w || 0, I = (v - k * w) / R;
+  const load = (Math.min(100, Math.max(0, e.props?.load ?? 0)) / 100) * Tstall;
+  const drive = k * I, still = Math.abs(w) < 0.05;
+  let net;
+  if (still && Math.abs(drive) <= Tf + load) net = 0; // static friction and the load hold it still
+  else { const dir = still ? Math.sign(drive) : Math.sign(w); net = drive - dir * (Tf + load) - b * w; }
+  let nw = still && net === 0 ? 0 : w + (net / J) * Math.min(dt, 0.05);
+  if (w !== 0 && Math.sign(nw) !== Math.sign(w) && Math.abs(drive) <= Tf + load) nw = 0; // friction stops it, never reverses it
+  e.w = nw; e.angle = ((e.angle || 0) + nw * Math.min(dt, 0.05)) % (Math.PI * 2);
+  return I;
+}
+BLOCKS.motor = {
+  label: 'TT gear motor', pre: 'MT', pins: [['+', 0, 0], ['−', 3, 0]], box: [-0.7, -3.4, 3.7, -0.7],
+  def: () => ({ load: 0 }), dial: { key: 'load', step: 10, min: 0, max: 100 },
+  fields: [['load', 'Load on the wheel', 'range', 0, 100, '%']],
+  value: (e) => (e.failed ? 'BURNED' : `${Math.round(Math.abs(motorRpm(e.w || 0)))} RPM${(e.w || 0) < -0.5 ? ' REV' : ''}`),
+  stamp(h) {
+    const { e } = h, a = h.pin('+'), c = h.pin('−'), g = 1 / MOTOR.R;
+    h.sg(a, c, g); h.si(c, a, g * MOTOR.k * (e.w || 0)); // winding resistance with the back-EMF in series
+    return true;
+  },
+  post(h) {
+    const { e } = h, v = h.vn(h.pin('+')) - h.vn(h.pin('−'));
+    e.I = motorStep(e, v, h.dt); e.Vd = v; e.P = e.I * e.I * MOTOR.R + Math.abs(e.I * MOTOR.k * (e.w || 0));
+    e.rpm = motorRpm(e.w || 0);
+    // Rated 3 to 6 V. A stall at 6 V (1 A) is fine for a while; far over voltage, or a long hard stall, burns the winding.
+    e.stress = Math.max(Math.abs(v) / 6, Math.abs(e.I) / 1.2);
+    h.heat(Math.abs(v) > 9 ? Math.abs(v) / 9 : Math.abs(e.I) > 1.6 ? Math.abs(e.I) / 1.6 : 0, 0.6);
+    if (e.heat >= 1) h.fail(Math.abs(v) > 9 ? `${e.name} burned out: ${Math.abs(v).toFixed(1)} V on a motor rated for 3 to 6 V.` : `${e.name} burned out: ${Math.abs(e.I).toFixed(1)} A for too long. It was stalled on too high a voltage.`);
+  },
+  draw(d) {
+    const { ctx, G: g, e } = d;
+    ctx.save(); ctx.shadowBlur = 0;
+    ctx.fillStyle = e.failed ? '#3a3a3a' : '#e8c21a'; ctx.fillRect(-0.4 * g, -3.1 * g, 2.6 * g, 2.0 * g); // gearbox
+    ctx.fillStyle = e.failed ? '#2a2a2a' : '#b9bcc2'; ctx.fillRect(2.2 * g, -2.8 * g, 1.2 * g, 1.4 * g); // motor can
+    ctx.strokeRect(-0.4 * g, -3.1 * g, 2.6 * g, 2.0 * g);
+    // The output shaft and a wheel hub with spokes, turning at the real speed.
+    const cx = 0.9 * g, cy = -2.1 * g, r = 0.75 * g, a = e.angle || 0;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fillStyle = '#111'; ctx.fill(); ctx.strokeStyle = '#ddd'; ctx.stroke();
+    for (let i = 0; i < 3; i++) { const t = a + (i * Math.PI * 2) / 3; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(t) * r, cy + Math.sin(t) * r); ctx.stroke(); }
+    ctx.restore();
+  },
+};
+
+/* ---------- L298N dual H-bridge driver module ---------- */
+// Logic header: ENA IN1 IN2 IN3 IN4 ENB (HIGH above 2.3 V, so 3.3 V boards work). Power: 12V (motor supply, 5 to 35 V),
+// GND, and 5V, which the onboard regulator drives when its jumper is on (it needs about 7 V or more on 12V); with the
+// jumper off, or a low supply, feed 5 V into it for the logic. Each channel: EN HIGH and IN1 ≠ IN2 runs the motor one
+// way or the other; IN1 = IN2 brakes it; EN LOW lets it coast. The bipolar bridge drops about 2 V in total, so a 7.4 V
+// pack gives the motor about 5.4 V. The ENA and ENB jumpers tie enable HIGH; pull them to drive EN with PWM for speed.
+const L298_HI = 1.2, L298_LO = 0.9, L298_R = 0.6;
+BLOCKS.l298n = {
+  label: 'L298N motor driver', pre: 'U', module: true,
+  pins: [['12V', 0, 0], ['GND', 1, 0], ['5V', 2, 0], ['ENA', 3, 0], ['IN1', 4, 0], ['IN2', 5, 0], ['IN3', 6, 0], ['IN4', 7, 0], ['ENB', 8, 0],
+    ['OUT1', 0, -5], ['OUT2', 1, -5], ['OUT3', 7, -5], ['OUT4', 8, -5]],
+  box: [-0.7, -4.3, 8.7, -0.7],
+  def: () => ({ jumperA: true, jumperB: true, reg: true }),
+  fields: [['jumperA', 'ENA jumper (always on)', 'sel', [[true, 'On'], [false, 'Off: drive ENA']]], ['jumperB', 'ENB jumper (always on)', 'sel', [[true, 'On'], [false, 'Off: drive ENB']]],
+    ['reg', '5V regulator jumper', 'sel', [[true, 'On: 5V pin is an output'], [false, 'Off: feed 5 V in']]]],
+  value: (e) => (e.failed ? 'BURNED' : !e.logic ? 'NO LOGIC POWER' : `A ${e.modeA || 'OFF'} · B ${e.modeB || 'OFF'}`),
+  stamp(h) {
+    const { e } = h, p = e.props || {}, gnd = h.pin('GND'), v = (n) => h.vn(h.pin(n)) - h.vn(gnd);
+    const vs = v('12V');
+    h.sg(h.pin('12V'), gnd, 1 / 1000); // the module's own draw
+    // 5 V logic: from the onboard regulator (about 2 V of dropout), or fed in from outside.
+    const regOut = p.reg !== false && vs > 3 ? Math.min(5, vs - 2) : 0;
+    if (regOut > 0) { const g5 = 1 / 2; h.sg(h.pin('5V'), gnd, g5); h.si(gnd, h.pin('5V'), g5 * regOut); }
+    else h.sg(h.pin('5V'), gnd, 1 / 250); // about 20 mA of logic current
+    for (const n of ['ENA', 'IN1', 'IN2', 'IN3', 'IN4', 'ENB']) h.sg(h.pin(n), gnd, 1e-5); // weak pull-downs
+    const logic = v('5V') >= 4.3, hi = (n) => v(n) > 2.3;
+    e.logic = logic;
+    const channel = (en, jumper, ia, ib, oa, ob) => {
+      const on = logic && vs > 2 && (jumper !== false || hi(en)), A = hi(ia), B = hi(ib), g = 1 / L298_R;
+      if (!on) { h.sg(h.pin(oa), gnd, 1e-6); h.sg(h.pin(ob), gnd, 1e-6); return 'COAST'; }
+      for (const [o, high] of [[oa, A], [ob, B]]) { h.sg(h.pin(o), gnd, g); h.si(gnd, h.pin(o), g * (high ? Math.max(0, vs - L298_HI) : L298_LO)); }
+      return A === B ? 'BRAKE' : A ? 'FWD' : 'REV';
+    };
+    e.modeA = channel('ENA', p.jumperA, 'IN1', 'IN2', 'OUT1', 'OUT2');
+    e.modeB = channel('ENB', p.jumperB, 'IN3', 'IN4', 'OUT3', 'OUT4');
+    const conv = Math.abs(vs - (e.lastVs ?? vs)) < 1e-6 && e.lastModes === `${e.modeA}${e.modeB}`; e.lastVs = vs; e.lastModes = `${e.modeA}${e.modeB}`;
+    return conv;
+  },
+  post(h) {
+    const { e } = h, gnd = h.pin('GND'), v = (n) => h.vn(h.pin(n)) - h.vn(gnd), vs = v('12V');
+    const out = (o, mode, high) => (mode === 'COAST' ? 0 : ((high ? Math.max(0, vs - L298_HI) : L298_LO) - v(o)) / L298_R);
+    const hiIn = (n) => v(n) > 2.3;
+    const iA = Math.max(Math.abs(out('OUT1', e.modeA, hiIn('IN1'))), Math.abs(out('OUT2', e.modeA, hiIn('IN2'))));
+    const iB = Math.max(Math.abs(out('OUT3', e.modeB, hiIn('IN3'))), Math.abs(out('OUT4', e.modeB, hiIn('IN4'))));
+    e.IA = iA; e.IB = iB; e.I = iA + iB; e.Vd = vs; e.P = (iA + iB) * (L298_HI + L298_LO);
+    // 2 A per channel continuous (3 A peak), 46 V supply at most; a reversed supply destroys it.
+    e.stress = Math.max(iA / 2, iB / 2, vs / 46);
+    h.heat(vs > 46 ? vs / 46 : vs < -0.5 ? 2 : Math.max(iA, iB) > 2 ? Math.max(iA, iB) / 2 : 0, 1.0);
+    if (e.heat >= 1) h.fail(vs < -0.5 ? `${e.name} burned out: its motor supply was wired backwards.` : vs > 46 ? `${e.name} burned out: ${vs.toFixed(0)} V on a driver rated for 46 V.` : `${e.name} overheated: ${Math.max(iA, iB).toFixed(1)} A through one channel (it handles about 2 A). The motor output was shorted or stalled hard.`);
+  },
+  draw(d) {
+    const { ctx, G: g, e } = d;
+    ctx.save(); ctx.shadowBlur = 0;
+    ctx.fillStyle = e.failed ? '#2a1414' : '#8f1d1d'; ctx.fillRect(-0.4 * g, -4.0 * g, 8.8 * g, 3.0 * g);
+    ctx.fillStyle = '#1a1a1a'; ctx.fillRect(3.0 * g, -3.9 * g, 2.4 * g, 2.0 * g); // heatsink
+    ctx.strokeStyle = '#555'; for (let i = 0; i < 6; i++) { const x = (3.2 + i * 0.4) * g; ctx.beginPath(); ctx.moveTo(x, -3.8 * g); ctx.lineTo(x, -2.0 * g); ctx.stroke(); }
+    ctx.font = `600 ${0.42 * g}px 'Geist Mono Variable', ui-monospace, monospace`; ctx.textAlign = 'center'; ctx.fillStyle = '#f0d0d0';
+    ctx.fillText('L298N', 4.2 * g, -1.4 * g);
+    const led = (x, on) => { ctx.beginPath(); ctx.arc(x * g, -1.4 * g, 0.18 * g, 0, Math.PI * 2); ctx.fillStyle = on ? '#ff4040' : '#3a1010'; ctx.fill(); };
+    led(0.6, e.logic && !e.failed);
+    ctx.restore();
+  },
+};
+
 /** What a sensor input means when a truth test switches it on or off (shown in truth tables). */
 export const INPUT_WORDS = {
   switch: ['open', 'closed'], button: ['up', 'pressed'], pir: ['still', 'motion'], touch: ['idle', 'touched'], ir: ['clear', 'object'],

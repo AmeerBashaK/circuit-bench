@@ -258,7 +258,7 @@ export function createWiringBench(cv, opts) {
     for (const p of pinsOf(o)) drawPin(p, live, null);
   }
 
-  const DIALS = ['pot', 'ldr', 'soil', 'sonar', 'dht', 'gas', 'photo', 'ntc']; // parts that turn with the scroll wheel once selected
+  const DIALS = ['pot', 'ldr', 'soil', 'sonar', 'dht', 'gas', 'photo', 'ntc', 'motor']; // parts that turn with the scroll wheel once selected
   const servoNow = new Map(); // servo id -> angle the horn shows now
   function drawPart(o, live) {
     if (PARTS[o.type].axial) { drawAxial(o, live); return; }
@@ -326,6 +326,31 @@ export function createWiringBench(cv, opts) {
         ctx.beginPath(); ctx.arc(cx, y + G * 1.8, G * 1.2, 0, Math.PI * 2); ctx.fillStyle = '#121212'; ctx.fill(); ctx.stroke();
         ctx.beginPath(); ctx.arc(cx, y + G * 1.8, 3, 0, Math.PI * 2); ctx.fillStyle = C.ink; ctx.fill();
         if (on) { for (let r = 0; r < 3; r++) { const k = (clock * 2 + r / 3) % 1; ctx.globalAlpha = 1 - k; ctx.beginPath(); ctx.arc(cx, y + G * 1.8, G * (1.3 + k * 1.2), -0.6, 0.6); ctx.stroke(); ctx.beginPath(); ctx.arc(cx, y + G * 1.8, G * (1.3 + k * 1.2), Math.PI - 0.6, Math.PI + 0.6); ctx.stroke(); } ctx.globalAlpha = 1; }
+        break;
+      }
+      case 'motor': {
+        // Yellow gearbox, silver motor can, and the wheel hub turning at the real speed.
+        const s = live?.circuit?.get(o.id) || {}, a = s.angle || 0, hx = x + G * 1.6, hy = y + G * 2.3, r = G * 1.1;
+        ctx.fillStyle = s.failed ? '#2a2a2a' : '#e8c21a'; ctx.fillRect(x + 6, y + G * 1.2, G * 3.2, G * 2.4); ctx.strokeRect(x + 6, y + G * 1.2, G * 3.2, G * 2.4);
+        ctx.fillStyle = s.failed ? '#202020' : '#b9bcc2'; ctx.fillRect(x + G * 3.4, y + G * 1.6, G * 1.4, G * 1.6); ctx.strokeRect(x + G * 3.4, y + G * 1.6, G * 1.4, G * 1.6);
+        ctx.beginPath(); ctx.arc(hx, hy, r, 0, Math.PI * 2); ctx.fillStyle = '#111'; ctx.fill(); ctx.stroke();
+        for (let i = 0; i < 3; i++) { const t = a + (i * Math.PI * 2) / 3; line(hx, hy, hx + Math.cos(t) * r, hy + Math.sin(t) * r); }
+        text(s.failed ? 'BURNED' : `${Math.round(Math.abs(s.rpm || 0))} RPM${(s.rpm || 0) < -0.5 ? ' ◂' : ''}`, cx, y + h - 4, 8, C.faint, 'center');
+        break;
+      }
+      case 'batt': {
+        const pr = propsOf(o);
+        ctx.fillStyle = '#1d3b6a'; ctx.fillRect(x + 6, y + G * 1.2, w - 12, h - G * 1.6); ctx.strokeRect(x + 6, y + G * 1.2, w - 12, h - G * 1.6);
+        text(`${pr.V} V`, cx, y + h / 2 + 4, 10, C.ink, 'center', 700);
+        break;
+      }
+      case 'l298n': {
+        const s = live?.circuit?.get(o.id) || {};
+        ctx.fillStyle = s.failed ? '#2a1414' : '#8f1d1d'; ctx.fillRect(x + 4, y + 8, w - 8, h - 16); ctx.strokeRect(x + 4, y + 8, w - 8, h - 16);
+        ctx.fillStyle = '#1a1a1a'; ctx.fillRect(cx - G * 1.4, y + 12, G * 2.8, h - 24);
+        text('L298N', cx, y + h / 2 - 2, 10, '#f3d4d4', 'center', 700);
+        text(s.failed ? 'BURNED' : !s.logic ? 'NO 5 V LOGIC' : `A ${s.modeA || 'OFF'} · B ${s.modeB || 'OFF'}`, cx, y + h / 2 + 10, 8, s.logic ? '#f3d4d4' : C.danger, 'center');
+        ctx.beginPath(); ctx.arc(x + 12, y + 14, 3, 0, Math.PI * 2); ctx.fillStyle = s.logic && !s.failed ? '#ff4040' : '#3a1010'; ctx.fill();
         break;
       }
       case 'servo': {
@@ -428,8 +453,11 @@ export function createWiringBench(cv, opts) {
     // Power LED on each module, like the real breakout boards.
     if (MODULES.includes(o.type) && !NO_POWER_LED.includes(o.type)) { ctx.beginPath(); ctx.arc(x + w - 8, y + 8, 2.5, 0, Math.PI * 2); ctx.fillStyle = powered ? C.danger : '#2a2a2a'; if (powered) { ctx.shadowColor = C.danger; ctx.shadowBlur = 6; } ctx.fill(); ctx.shadowBlur = 0; }
     ctx.restore();
-    const pins = pinsOf(o), pinsUp = pins.some((p) => p.side === 'top');
-    text((MODULES.includes(o.type) ? P.name : `${live?.labels?.get(o.id) || ''} ${o.type === 'pot' ? fmtR(propsOf(o).R) : P.name}`).toUpperCase(), x, pinsUp ? y + sz.h * G + 11 : y - 9, 9, C.ink, 'left', 600);
+    const pins = pinsOf(o), pinsUp = pins.some((p) => p.side === 'top'), pinsDown = pins.some((p) => p.side === 'bottom');
+    const name = (MODULES.includes(o.type) ? P.name : `${live?.labels?.get(o.id) || ''} ${o.type === 'pot' ? fmtR(propsOf(o).R) : P.name}`).toUpperCase();
+    // The name goes on the side without pin labels: below, above, or (pins on both sides, like a chip) to the right.
+    if (pinsUp && pinsDown) text(name, x + sz.w * G + 8, y + (sz.h * G) / 2, 9, C.ink, 'left', 600);
+    else text(name, x, pinsUp ? y + sz.h * G + 11 : y - 9, 9, C.ink, 'left', 600);
     for (const p of pins) {
       drawPin(p, live, null);
       if (cam.z > 0.55) {
@@ -441,6 +469,18 @@ export function createWiringBench(cv, opts) {
   }
 
   // Where two routed wires cross (straight through, not at a joint), draw a hop on the later one.
+  /** A route without points where it runs straight on: bends only. A straight-through point would hide a crossing and look like a joint. */
+  function corners(P) {
+    if (!P) return P;
+    const out = [P[0]];
+    for (let k = 1; k < P.length; k++) {
+      const q = P[k], n = P[k + 1], a = out[out.length - 1];
+      if (q[0] === a[0] && q[1] === a[1]) continue;
+      if (n && ((a[0] === q[0] && q[0] === n[0]) || (a[1] === q[1] && q[1] === n[1]))) continue;
+      out.push(q);
+    }
+    return out;
+  }
   function wireHops(paths) {
     const segs = paths.map((P) => (P ? P.slice(1).map((q, k) => [P[k], q]) : []));
     const out = [];
@@ -458,10 +498,10 @@ export function createWiringBench(cv, opts) {
   }
   function drawWires() {
     const ws = layout().wires;
-    const paths = ws.map((w, i) => (wiring?.replace?.id === w.id ? null : routedPath(w, i)));
+    const paths = ws.map((w, i) => (wiring?.replace?.id === w.id ? null : corners(routedPath(w, i))));
     ws.forEach((w, i) => {
       if (wiring?.replace?.id === w.id) return;
-      const P = routedPath(w, i); if (!P) return;
+      const P = paths[i]; if (!P) return;
       const isSel = group.wires.has(w.id), col = wireColor(w, i);
       ctx.save(); ctx.lineCap = 'square'; ctx.lineJoin = 'miter';
       ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 5; strokePath(P);

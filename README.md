@@ -10,7 +10,7 @@ The original single-file version of the simulator is on the `main` branch. This 
 
 ### Simulator
 
-An open, infinite bench for building any circuit from wires, resistors, capacitors, diodes, LEDs, NPN and PNP transistors, switches, push buttons, buzzers, potentiometers, a 4-leg RGB LED, and DC and AC sources. The **More parts** menu adds a 555 timer, the 74HC logic chips (00 NAND, 02 NOR, 04 NOT, 08 AND, 32 OR, 86 XOR), a photoresistor, a thermistor and sensor modules (PIR motion, ultrasonic, IR obstacle, touch, MQ-2 gas, light, soil moisture and DHT11). They work with nothing but a battery, so a sensor can switch an LED or a buzzer directly or through a transistor.
+An open, infinite bench for building any circuit from wires, resistors, capacitors, diodes, LEDs, NPN and PNP transistors, switches, push buttons, buzzers, potentiometers, a 4-leg RGB LED, and DC and AC sources. The **More parts** menu adds a 555 timer, the 74HC logic chips (00 NAND, 02 NOR, 04 NOT, 08 AND, 32 OR, 86 XOR), a TT gear motor and an L298N motor driver, a photoresistor, a thermistor and sensor modules (PIR motion, ultrasonic, IR obstacle, touch, MQ-2 gas, light, soil moisture and DHT11). They work with nothing but a battery, so a sensor can switch an LED or a buzzer directly or through a transistor.
 
 - Current flows along the wires as moving dots, LEDs glow with their real brightness, and capacitors charge and discharge.
 - Overloaded parts fail with their own effect: LEDs and diodes burst, capacitors explode, resistors burn, transistors crack.
@@ -31,11 +31,11 @@ Levels open in order, so nobody can skip ahead. You can replay any level you hav
 A microcontroller bench with a code editor, a serial monitor and a wiring bench.
 
 - **Boards:** ESP32 DevKit V1 (30 pin), ESP32-C3 SuperMini, ESP32-S3 SuperMini, Arduino Uno R3, Arduino Mega 2560 and Raspberry Pi Pico.
-- **Modules:** PIR motion sensor (HC-SR501), ultrasonic sensor (HC-SR04), soil moisture sensor, light sensor (LDR), IR obstacle sensor (FC-51), MQ-2 gas sensor, TTP223 touch sensor, DHT11 temperature and humidity sensor, SSD1306 OLED display, LED with resistor, RGB LED, 7-segment display, SG90 servo, relay module, and a lamp with its own 12 V battery.
-- **Components:** resistor, LED, 4-leg RGB LED (common cathode), diode, capacitor, NPN transistor, push button, slide switch, potentiometer, buzzer, photoresistor, thermistor, multimeter, 555 timer and the 74HC00, 02, 04, 08, 32 and 86 logic chips. These are solved electrically (the chips share the Simulator's models), so a missing resistor really does burn an LED or damage a pin.
+- **Modules:** L298N motor driver, PIR motion sensor (HC-SR501), ultrasonic sensor (HC-SR04), soil moisture sensor, light sensor (LDR), IR obstacle sensor (FC-51), MQ-2 gas sensor, TTP223 touch sensor, DHT11 temperature and humidity sensor, SSD1306 OLED display, LED with resistor, RGB LED, 7-segment display, SG90 servo, relay module, and a lamp with its own 12 V battery.
+- **Components:** resistor, LED, 4-leg RGB LED (common cathode), diode, capacitor, NPN transistor, push button, slide switch, potentiometer, buzzer, TT gear motor, battery pack, photoresistor, thermistor, multimeter, 555 timer and the 74HC00, 02, 04, 08, 32 and 86 logic chips. These are solved electrically (the chips share the Simulator's models), so a missing resistor really does burn an LED or damage a pin.
 - **Code:** write an Arduino sketch and press **Upload & run**. It is real Arduino C++: functions, `struct`, `class`, `enum`, arrays, `String` and `char` strings, `#define` macros and `#ifdef`, with C integer maths (on an Uno an `int` overflows at 32767, like the real board). Built in: the Arduino core (`tone`, interrupts, `millis`, `sprintf` …), ESP32 extras (`ledc` PWM, `ESP.restart`), EEPROM and Preferences, and the Adafruit SSD1306/GFX, U8g2, Servo, ESP32Servo, DHT and NewPing libraries. A sketch that needs something the simulator cannot run (Wi-Fi, an LCD, a library it does not know) is stopped at Upload with the line and the reason. The editor colours each kind of code element, and a checker points to the exact line of a mistake in plain words, such as "Line 12: missing ; at the end of the line."
 - **Wiring:** drag from pin to pin. Wires route themselves with straight lines and right-angle turns and never run on top of each other. Where two wires cross, a hop shows they are not connected.
-- **Examples:** every example sketch sets up the circuit it needs on the bench, wired to the pins the code uses. One of them is a Dino game on the OLED with a jump button and a buzzer.
+- **Examples:** every example sketch sets up the circuit it needs on the bench, wired to the pins the code uses. One of them is a Dino game on the OLED with a jump button and a buzzer; another drives a TT motor through an L298N, with PWM speed and both directions.
 - **Lessons:** nine "what goes wrong when…" lessons load a mistake, show what happens and why, and apply the fix.
 - **Save file:** saves the circuit and the code together in one `.cbench` file, so students can hand in work or carry it home.
 
@@ -48,7 +48,7 @@ Select a part first, then use it:
 - click a selected switch or slide switch to flip it
 - hold a selected push button to press it
 - click a selected PIR sensor to wave a hand in front of it, or a selected IR sensor to put an object in front; hold a selected touch sensor to touch it
-- scroll on a selected knob or sensor (potentiometer, light, soil, distance, gas, temperature) to turn it. Shift + scroll changes the DHT11's humidity.
+- scroll on a selected knob or sensor (potentiometer, light, soil, distance, gas, temperature) to turn it, or on a TT motor to put load on its wheel. Shift + scroll changes the DHT11's humidity.
 
 ## Controls
 

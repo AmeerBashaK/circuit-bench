@@ -1295,6 +1295,48 @@ void playGameOverSound() {
   noTone(BUZZER_PIN);
 }
 ` },
+  motor: { name: 'TT motor on an L298N: speed and direction', parts: [], motor: true, code: `// A TT gear motor on an L298N motor driver.
+// The battery pack powers the motor through the L298N; the board only sends signals.
+// Speed: PWM on ENA (its jumper is off). Direction: IN1 and IN2. The L298N's GND must join the board's GND.
+
+#define ENA {{ENA}}
+#define IN1 {{IN1}}
+#define IN2 {{IN2}}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(ENA, OUTPUT);
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+}
+
+// speed from -255 (full reverse) to 255 (full forward); 0 stops.
+void drive(int speed) {
+  digitalWrite(IN1, speed > 0 ? HIGH : LOW);
+  digitalWrite(IN2, speed < 0 ? HIGH : LOW);
+  analogWrite(ENA, abs(speed));
+}
+
+void loop() {
+  Serial.println("Forward, speeding up");
+  for (int s = 80; s <= 255; s += 25) {
+    drive(s);
+    delay(300);
+  }
+  delay(1000);
+
+  Serial.println("Stop");
+  drive(0);
+  delay(1000);
+
+  Serial.println("Reverse, half speed");
+  drive(-150);
+  delay(2000);
+
+  drive(0);
+  delay(1000);
+}
+` },
 };
 
 export function fillSketch(code, pins) {
